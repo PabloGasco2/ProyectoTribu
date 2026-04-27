@@ -13,100 +13,100 @@ from modules.ui import availability_card, badge, feature_card, journey_card, met
 
 def render_user_workspace(data: DemoData, persona: str) -> None:
     if persona == "Pasajero":
-        tabs = st.tabs(["Resumen", "Planificar viaje", "Matching", "Mapa", "Parking + motos", "Paquetes", "Accesibilidad"])
-        with tabs[0]:
+        section = st.radio(
+            "Menú pasajero",
+            ["Inicio", "Viaje", "Match", "Mapa", "Servicios", "Accesible"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="passenger_menu",
+        )
+        if section == "Inicio":
             render_passenger_home(data)
-        with tabs[1]:
+        elif section == "Viaje":
             render_search_trip(data)
-        with tabs[2]:
+        elif section == "Match":
             render_matching(data)
-        with tabs[3]:
-            render_route_map(data.trips, data.municipalities, data.parkings, data.moto_hubs)
-        with tabs[4]:
-            render_multimodal(data)
-        with tabs[5]:
-            render_packages(data)
-        with tabs[6]:
+        elif section == "Mapa":
+            render_user_map(data)
+        elif section == "Servicios":
+            render_user_services(data)
+        elif section == "Accesible":
             render_accessibility(data)
     else:
-        tabs = st.tabs(["Resumen", "Publicar viaje", "Mis plazas", "Paquetes", "Bonificaciones", "Mapa"])
-        with tabs[0]:
+        section = st.radio(
+            "Menú conductor",
+            ["Inicio", "Publicar", "Reservas", "Servicios", "Incentivos", "Mapa"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="driver_menu",
+        )
+        if section == "Inicio":
             render_driver_home(data)
-        with tabs[1]:
+        elif section == "Publicar":
             render_publish_trip(data)
-        with tabs[2]:
+        elif section == "Reservas":
             render_driver_seats(data)
-        with tabs[3]:
+        elif section == "Servicios":
             render_driver_packages(data)
-        with tabs[4]:
+        elif section == "Incentivos":
             render_driver_incentives(data)
-        with tabs[5]:
-            render_route_map(data.trips, data.municipalities, data.parkings, data.moto_hubs)
+        elif section == "Mapa":
+            page_title("Mapa de mis rutas", "Pulsa una línea para consultar el punto de recogida y el itinerario operativo.")
+            render_route_map(data.trips, data.municipalities, data.parkings, data.moto_hubs, map_key="driver_route_map")
 
 
 def render_passenger_home(data: DemoData) -> None:
     page_title("Tu movilidad diaria a Almussafes", "Una experiencia de trabajador: encontrar coche, llegar al punto de recogida y completar el último tramo.")
     metrics = impact_metrics(data.trips)
-    cols = st.columns(4)
-    with cols[0]:
-        metric_card("Viajes hoy", str(metrics["active_trips"]), "Rutas activas hacia Almussafes")
-    with cols[1]:
-        metric_card("Precio medio", f"{data.trips['precio'].mean():.2f} €", "Coste estimado por pasajero")
-    with cols[2]:
-        metric_card("Llegada media", "07:39", "Ventana laboral simulada")
-    with cols[3]:
-        metric_card("Tasa de match", f"{metrics['matching_rate']:.0f}%", "Solicitudes emparejadas")
+    with st.expander("Resumen de hoy", expanded=True):
+        cols = st.columns(2)
+        with cols[0]:
+            metric_card("Viajes disponibles", str(metrics["active_trips"]), "Rutas activas hacia Almussafes")
+        with cols[1]:
+            metric_card("Tasa de match", f"{metrics['matching_rate']:.0f}%", "Solicitudes emparejadas")
 
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        feature_card("Reserva coche compartido", "Compara rutas reales desde municipios del área metropolitana y reserva una plaza compatible con tu horario.", ["Ruta caliente"])
-    with c2:
-        feature_card("Completa el último tramo", "La app te propone parking, moto o trayecto a pie hasta el punto exacto de trabajo.", ["Moto disponible"])
-    with c3:
-        feature_card("Controla impacto y coste", "Visualiza CO2 evitado, precio, ocupación y bonificaciones por alta ocupación.", ["3+ ocupantes"])
+    with st.expander("Qué puedes hacer", expanded=True):
+        c1, c2 = st.columns(2)
+        with c1:
+            feature_card("Planificar viaje", "Busca una ruta compatible y revisa el acceso al punto de recogida antes de reservar.", ["Viaje"])
+        with c2:
+            feature_card("Completar servicios", "Añade parking, moto compartida, locker o preferencias de accesibilidad desde una misma vista.", ["Servicios"])
 
-    st.markdown(
-        """
-        <div class="soft-panel">
-            <div class="card-title">Narrativa del MVP</div>
-            <p>El trabajador no solo busca un coche: recibe una propuesta completa puerta a puerta, con ruta recomendada, acceso al punto de recogida, parking, última milla y trazabilidad de impacto.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    st.subheader("Disponibilidad ahora")
-    cols = st.columns(4)
-    for idx, (name, parking) in enumerate(data.parkings.items()):
-        with cols[idx % 4]:
-            availability_card(
-                name,
-                parking["ocupacion"],
-                f"{parking['plazas_libres']} plazas libres · {parking['reservas_30m']} reservas próximas",
-                f"{parking['accesibles_libres']} accesibles libres · {parking['cargadores_libres']} cargadores libres · actualizado {parking['ultima_actualizacion']}",
-                parking["estado"],
-                "orange" if parking["ocupacion"] > 75 else "blue",
-            )
+    with st.expander("Disponibilidad operativa", expanded=False):
+        cols = st.columns(2)
+        for idx, (name, parking) in enumerate(data.parkings.items()):
+            with cols[idx % 2]:
+                availability_card(
+                    name,
+                    parking["ocupacion"],
+                    f"{parking['plazas_libres']} plazas libres · {parking['reservas_30m']} reservas próximas",
+                    f"{parking['accesibles_libres']} accesibles libres · {parking['cargadores_libres']} cargadores libres · actualizado {parking['ultima_actualizacion']}",
+                    parking["estado"],
+                    "pink",
+                )
 
 
 def render_driver_home(data: DemoData) -> None:
     page_title("Panel del conductor", "Publica rutas recurrentes, gestiona plazas y accede a incentivos por ocupación.")
     my_routes = data.trips[data.trips["conductor"].isin(["Marta G.", "Laura P.", "Carlos R."])].head(5)
-    cols = st.columns(4)
-    with cols[0]:
-        metric_card("Rutas activas", "5", "Esta semana")
-    with cols[1]:
-        metric_card("Ingresos estimados", "42 €", "Compensación semanal")
-    with cols[2]:
-        metric_card("Ocupación media", "3,1", "Objetivo: 3+")
-    with cols[3]:
-        metric_card("Bonificaciones", "18 €", "Parking + paquetes")
-
-    st.dataframe(
-        my_routes[["conductor", "origen", "hora_salida", "hora_llegada", "plazas_disponibles", "parking", "valoracion"]],
-        use_container_width=True,
-        hide_index=True,
-    )
+    with st.expander("Resumen del conductor", expanded=True):
+        cols = st.columns(2)
+        with cols[0]:
+            metric_card("Rutas activas", "5", "Esta semana")
+        with cols[1]:
+            metric_card("Ocupación media", "3,1", "Objetivo: 3+")
+    with st.expander("Mis rutas", expanded=True):
+        st.dataframe(
+            my_routes[["conductor", "origen", "turno", "hora_salida", "hora_llegada", "plazas_disponibles", "parking", "valoracion"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+    with st.expander("Ingresos e incentivos", expanded=False):
+        cols = st.columns(2)
+        with cols[0]:
+            metric_card("Ingresos estimados", "42 €", "Compensación semanal")
+        with cols[1]:
+            metric_card("Bonificaciones", "18 €", "Parking + paquetes")
 
 
 def render_search_trip(data: DemoData) -> None:
@@ -192,15 +192,8 @@ def render_matching(data: DemoData) -> None:
         preference = st.selectbox("Preferencia", ["Menor precio", "Menor desvío", "Mejor valoración", "Vehículo eléctrico/híbrido"], key="match_pref")
 
     matches = calculate_matches(data.trips, data.municipalities, origin, arrival.strftime("%H:%M"), passengers, preference).head(6)
-    st.markdown(
-        """
-        <div class="soft-panel">
-            <div class="card-title">Variables usadas por el algoritmo</div>
-            <p>Proximidad al punto de recogida, compatibilidad horaria, plazas disponibles, valoración, ocupación, ruta caliente, parking, moto disponible y preferencia del usuario.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with st.expander("Criterios del algoritmo", expanded=True):
+        st.markdown("Proximidad al punto de recogida, horario, plazas, valoración, ocupación, ruta caliente, parking, moto disponible y preferencia del usuario.")
     labels = ["Mejor match", "Segundo match", "Alternativa cercana"]
     for idx, (_, row) in enumerate(matches.head(3).iterrows()):
         left, right = st.columns([.9, 2.1])
@@ -220,11 +213,35 @@ def render_matching(data: DemoData) -> None:
                 unsafe_allow_html=True,
             )
 
-    st.dataframe(
-        matches[["conductor", "origen", "hora_salida", "hora_llegada", "plazas_disponibles", "pickup_km", "score", "parking"]],
-        use_container_width=True,
-        hide_index=True,
-    )
+    with st.expander("Ver tabla comparativa", expanded=False):
+        st.dataframe(
+            matches[["conductor", "origen", "hora_salida", "hora_llegada", "plazas_disponibles", "pickup_km", "score", "parking"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+
+def render_user_map(data: DemoData) -> None:
+    page_title("Mapa de rutas", "Pulsa una línea para ver salida, plazas y cómo llegar al punto de recogida.")
+    c1, c2 = st.columns(2)
+    with c1:
+        origin = st.selectbox("Filtrar origen", ["Todos"] + [x for x in data.municipalities if x != "Almussafes"], key="map_origin")
+    with c2:
+        shift = st.selectbox("Filtrar turno", ["Todos", "Turno mañana", "Turno central", "Turno tarde"], key="map_shift")
+    trips = data.trips.copy()
+    if origin != "Todos":
+        trips = trips[trips["origen"] == origin]
+    if shift != "Todos":
+        trips = trips[trips["turno"] == shift]
+    render_route_map(trips, data.municipalities, data.parkings, data.moto_hubs, map_key=f"passenger_route_map_{origin}_{shift}_{len(trips)}")
+
+
+def render_user_services(data: DemoData) -> None:
+    option = st.radio("Servicio", ["Parking y motos", "Paquetería y lockers"], horizontal=True, key="services_menu")
+    if option == "Parking y motos":
+        render_multimodal(data)
+    else:
+        render_packages(data)
 
 
 def render_publish_trip(data: DemoData) -> None:
@@ -283,54 +300,49 @@ def render_driver_seats(data: DemoData) -> None:
 
 def render_multimodal(data: DemoData) -> None:
     page_title("Parking y motos compartidas", "Integración multimodal para parkings, bonificaciones y última milla.")
-    cols = st.columns(4)
-    for idx, (name, parking) in enumerate(data.parkings.items()):
-        with cols[idx % 4]:
-            status_variant = "orange" if parking["ocupacion"] > 75 else "blue"
-            st.markdown(
-                f"""
-                <div class="card">
-                    <div>{badge(parking['estado'], status_variant)}{badge('Accesible', 'purple') if parking['accesible'] else ''}</div>
-                    <div class="card-title">{name}</div>
-                    <p>Plazas libres: <strong>{parking['plazas_libres']}</strong> / {parking['plazas_totales']} · reservas 30 min: <strong>{parking['reservas_30m']}</strong></p>
-                    <p>Ocupación: <strong>{parking['ocupacion']}%</strong> · Descuento: <strong>{parking['descuento']}</strong></p>
-                    <p class="muted">Accesibles libres: {parking['accesibles_libres']} · cargadores libres: {parking['cargadores_libres']} · actualizado {parking['ultima_actualizacion']}</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            st.progress(int(parking["ocupacion"]))
+    with st.expander("Parkings disponibles", expanded=True):
+        cols = st.columns(2)
+        for idx, (name, parking) in enumerate(data.parkings.items()):
+            with cols[idx % 2]:
+                availability_card(
+                    name,
+                    parking["ocupacion"],
+                    f"{parking['plazas_libres']} libres de {parking['plazas_totales']} · descuento {parking['descuento']}",
+                    f"{parking['reservas_30m']} reservas próximas · {parking['accesibles_libres']} accesibles · {parking['cargadores_libres']} cargadores",
+                    parking["estado"],
+                    "pink",
+                )
 
-    st.subheader("Hubs de moto")
-    for hub, info in data.moto_hubs.items():
-        left, right = st.columns([3, 1])
-        with left:
-            st.markdown(
-                f"""
-                <div class="card-flat">
-                    <div class="card-title">{hub}</div>
-                    <p>{info['zona']} · <strong>{info['motos_disponibles']} disponibles</strong> / {info['motos_totales']} · reservadas <strong>{info['reservadas']}</strong> · mantenimiento <strong>{info['mantenimiento']}</strong></p>
-                    <p class="muted">Batería media {info['bateria']}% · reposición estimada {info['sla_reposicion']}</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        with right:
-            if st.button("Reservar moto", key=f"user_moto_{hub}"):
-                st.success(f"Moto reservada en {hub}.")
+    with st.expander("Motos compartidas", expanded=False):
+        for hub, info in data.moto_hubs.items():
+            left, right = st.columns([3, 1])
+            with left:
+                st.markdown(
+                    f"""
+                    <div class="card-flat">
+                        <div class="card-title">{hub}</div>
+                        <p>{info['zona']} · <strong>{info['motos_disponibles']} disponibles</strong> / {info['motos_totales']}</p>
+                        <p class="muted">Reservadas {info['reservadas']} · mantenimiento {info['mantenimiento']} · batería {info['bateria']}% · reposición {info['sla_reposicion']}</p>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+            with right:
+                if st.button("Reservar", key=f"user_moto_{hub}"):
+                    st.success(f"Moto reservada en {hub}.")
 
-    st.markdown(
-        """
-        <div class="soft-panel">
-            <div class="card-title">Flujo del usuario</div>
-            <div class="journey-step"><strong>1.</strong> Comparte coche hasta un parking asociado.</div>
-            <div class="journey-step"><strong>2.</strong> El sistema aplica descuento si llegan 3 o más ocupantes.</div>
-            <div class="journey-step"><strong>3.</strong> Si el destino final está alejado, reserva una moto compartida.</div>
-            <div class="journey-step"><strong>4.</strong> Tribbu registra impacto, ocupación y bonificación.</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with st.expander("Flujo recomendado", expanded=False):
+        st.markdown(
+            """
+            <div class="soft-panel">
+                <div class="journey-step"><strong>1.</strong> Comparte coche hasta un parking asociado.</div>
+                <div class="journey-step"><strong>2.</strong> Aplica descuento si llegan 3 o más ocupantes.</div>
+                <div class="journey-step"><strong>3.</strong> Reserva una moto si el destino final queda alejado.</div>
+                <div class="journey-step"><strong>4.</strong> La app registra impacto, ocupación y bonificación.</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
 
 def render_packages(data: DemoData) -> None:

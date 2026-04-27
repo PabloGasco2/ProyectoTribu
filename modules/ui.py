@@ -17,49 +17,90 @@ def badge(text: str, variant: str = "pink") -> str:
 def app_shell() -> None:
     st.markdown(
         """
-        <div class="hero">
+        <div class="landing">
+            <div class="landing-mark">Piloto Almussafes</div>
             <h1>Tribbu | Almussafes</h1>
-            <p>MVP de movilidad compartida para trabajadores del área industrial: coche compartido, matching inteligente, parking, motos, lockers e indicadores de impacto.</p>
-            <div class="top-strip">
-                <span class="pill-dark">Demo operativa</span>
-                <span class="pill-dark">Datos simulados realistas</span>
-                <span class="pill-dark">Sin backend externo</span>
-                <span class="pill-dark">Lista para reunión comercial</span>
-            </div>
+            <p>Prototipo profesional de movilidad compartida para trabajadores del área industrial de Almussafes. Coche compartido, rutas, parking, motos, lockers, accesibilidad e indicadores operativos en una experiencia sencilla.</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-def persona_selector(workspace: str) -> str:
-    if workspace == "Usuario":
-        persona = st.radio(
-            "Tipo de usuario",
-            ["Pasajero", "Conductor"],
-            horizontal=True,
-            key="persona_usuario",
-        )
-        copy = (
-            "Flujo centrado en buscar, reservar y combinar coche, parking, moto y lockers."
-            if persona == "Pasajero"
-            else "Flujo centrado en publicar rutas, gestionar plazas e incentivar alta ocupación."
-        )
-    else:
-        persona = "Equipo Tribbu"
-        copy = "Vista de gestión para monitorizar oferta, demanda, operación, impacto y oportunidades comerciales del piloto."
+def compact_header(workspace: str, persona: str) -> None:
+    st.markdown(
+        f"""
+        <div class="appbar">
+            <div class="brand">
+                <div class="brand-dot">T</div>
+                <div>
+                    <div class="brand-title">Tribbu | Almussafes</div>
+                    <div class="brand-subtitle">Movilidad compartida para trabajadores</div>
+                </div>
+            </div>
+            <div class="profile-chip">{workspace} · {persona}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
+
+def selection_card(title: str, body: str, button_text: str, key: str) -> bool:
+    st.markdown(
+        f"""
+        <div class="select-card">
+            <h3>{title}</h3>
+            <p>{body}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    return st.button(button_text, key=key, use_container_width=True)
+
+
+def persona_summary(workspace: str, persona: str) -> None:
+    copy = {
+        "Pasajero": "Busca un viaje, revisa cómo llegar al punto de recogida y completa el trayecto con parking, moto o locker.",
+        "Conductor": "Publica una ruta, gestiona plazas, acepta paquetes y consulta bonificaciones.",
+        "Equipo Tribbu": "Supervisa demanda, rutas calientes, operación multimodal, KPIs y alertas del piloto.",
+    }.get(persona, "Experiencia del piloto")
     st.markdown(
         f"""
         <div class="persona-banner">
-            <div class="persona-kicker">Espacio activo</div>
-            <div class="persona-title">{workspace} · {persona}</div>
+            <div class="persona-kicker">Perfil activo</div>
+            <div class="persona-title">{persona}</div>
             <div class="persona-copy">{copy}</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
-    return persona
+
+
+def official_footer() -> None:
+    st.markdown(
+        """
+        <div class="footer">
+            <div class="footer-grid">
+                <div>
+                    <strong>Tribbu Mobility S.L.</strong><br>
+                    Prototipo comercial para el piloto Almussafes<br>
+                    CIF demo: B00000000
+                </div>
+                <div>
+                    <strong>Contacto</strong><br>
+                    +34 960 000 000<br>
+                    soporte@tribbu.app
+                </div>
+                <div>
+                    <strong>Dirección</strong><br>
+                    C/ Colón 1, 46004 Valencia<br>
+                    Atención empresas: +34 960 000 001
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def page_title(title: str, subtitle: str) -> None:
@@ -104,8 +145,8 @@ def availability_card(
             <div>{badge(status, variant)}</div>
             <div class="card-title">{title}</div>
             <p>{primary_line}</p>
-            <div style="height: 10px; background: #F8D7E7; border-radius: 999px; overflow: hidden; margin: 10px 0;">
-                <div style="width: {used}%; height: 10px; background: linear-gradient(90deg, #EC4899, #7C3AED); border-radius: 999px;"></div>
+            <div style="height: 9px; background: #F7F7F8; border-radius: 999px; overflow: hidden; margin: 10px 0;">
+                <div style="width: {used}%; height: 9px; background: #111111; border-radius: 999px;"></div>
             </div>
             <p class="muted">{secondary_line}</p>
         </div>

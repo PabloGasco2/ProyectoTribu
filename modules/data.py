@@ -250,6 +250,8 @@ def _build_trips() -> pd.DataFrame:
             avoided = max(occupancy - 1, 0) * 3.8 * (distance / 25)
             rating = round(4.35 + ((origin_index + offset * 2) % 7) * 0.08, 1)
             pickup_name = f"{origin} · punto {['estación', 'ayuntamiento', 'avenida principal', 'parking intermodal'][offset % 4]}"
+            pickup_access_km = [0.6, 1.4, 2.6, 4.2][offset % 4]
+            pickup_access_mode = "a pie" if pickup_access_km < 1 else "en bici" if pickup_access_km <= 3 else "en moto compartida o transporte público"
             confirmation = ["Confirmación automática", "Requiere aprobación", "Solo empresa verificada"][(origin_index + offset) % 3]
             rows.append(
                 {
@@ -262,6 +264,9 @@ def _build_trips() -> pd.DataFrame:
                     "hora_salida": departure_by_shift[shift][(origin_index + offset) % len(departure_by_shift[shift])],
                     "hora_llegada": arrival_by_shift[shift][(origin_index + offset) % len(arrival_by_shift[shift])],
                     "punto_recogida": pickup_name,
+                    "pickup_access_km": pickup_access_km,
+                    "pickup_access_mode": pickup_access_mode,
+                    "pickup_access_minutes": int(max(5, pickup_access_km / (4.8 if pickup_access_km < 1 else 13 if pickup_access_km <= 3 else 24) * 60)),
                     "plazas_disponibles": int(seats),
                     "plazas_reservadas": int(reserved),
                     "solicitudes_pendientes": int(pending),

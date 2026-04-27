@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import folium
 import pandas as pd
-from streamlit_folium import st_folium
+import streamlit.components.v1 as components
 
-from modules.theme import ACCENT, AMBER, BLUE, PRIMARY, PRIMARY_DARK, SUCCESS
+from modules.theme import AMBER, BORDER, MUTED, PANEL, PRIMARY, PRIMARY_DARK, SUCCESS, TEXT
 
 
 def render_route_map(
@@ -12,45 +12,51 @@ def render_route_map(
     municipalities: dict[str, tuple[float, float]],
     parkings: dict[str, dict[str, object]],
     moto_hubs: dict[str, dict[str, object]],
+    map_key: str = "tribbu_route_map",
 ) -> None:
-    route_map = folium.Map(location=[39.34, -0.405], zoom_start=10, tiles="CartoDB positron", control_scale=True)
+    route_map = folium.Map(location=[39.34, -0.405], zoom_start=10, tiles="OpenStreetMap", control_scale=True)
     dest_lat, dest_lon = municipalities["Almussafes"]
+    bounds = [[dest_lat, dest_lon]]
 
     folium.Marker(
         [dest_lat, dest_lon],
         popup="<b>Área industrial de Almussafes</b><br>Destino laboral del piloto",
         tooltip="Área industrial de Almussafes",
-        icon=folium.Icon(color="pink", icon="briefcase", prefix="fa"),
+        icon=folium.Icon(color="black", icon="briefcase", prefix="fa"),
     ).add_to(route_map)
 
     for _, row in trips.iterrows():
+        bounds.append([float(row["lat"]), float(row["lon"])])
         if row["ruta_caliente"]:
-            color = AMBER
+            color = TEXT
             label = "Ruta caliente"
-            weight = 5
-        elif row["moto_destino"]:
-            color = BLUE
-            label = "Ruta con conexión a moto"
             weight = 4
+        elif row["moto_destino"]:
+            color = AMBER
+            label = "Ruta con moto"
+            weight = 3
         elif row["parking"]:
             color = PRIMARY
             label = "Ruta con parking"
-            weight = 4
+            weight = 3
         else:
-            color = ACCENT
+            color = MUTED
             label = "Ruta normal"
             weight = 3
 
         popup_html = f"""
-        <b>{row['conductor']}</b><br>
-        <b>{row['origen']} → Almussafes</b><br>
-        Turno: {row.get('turno', 'Turno mañana')}<br>
-        Salida: {row['hora_salida']} · Llegada: {row['hora_llegada']}<br>
-        Plazas libres: {row['plazas_disponibles']} · Reservadas: {row.get('plazas_reservadas', row['ocupacion_actual'])}<br>
-        Precio: {row['precio']:.2f} € · CO2 evitado: {row['co2_evitado']} kg<br>
-        Zona destino: {row.get('zona_destino', 'Área industrial')}<br>
-        Parking: {row['parking']}<br>
-        Tipo: {label}
+        <div style="font-family: Inter, Arial; min-width: 250px;">
+            <b>{row['origen']} → Almussafes</b><br>
+            {row['conductor']} · {row.get('turno', 'Turno mañana')}<br><br>
+            <b>Salida</b>: {row['hora_salida']} desde {row.get('punto_recogida', row['origen'])}<br>
+            <b>Llegada</b>: {row['hora_llegada']} · {row.get('zona_destino', 'Área industrial')}<br>
+            <b>Plazas</b>: {row['plazas_disponibles']} libres · {row.get('plazas_reservadas', row['ocupacion_actual'])} reservadas<br>
+            <b>Precio</b>: {row['precio']:.2f} € · <b>CO2</b>: {row['co2_evitado']} kg<br><br>
+            <b>Cómo llegar al punto de recogida</b><br>
+            Desde {row['origen']}: {row.get('pickup_access_mode', 'a pie')} durante {row.get('pickup_access_km', 0.8):.1f} km ({row.get('pickup_access_minutes', 8)} min).<br>
+            Después: coche compartido hasta {row['parking']}.<br>
+            Tipo: {label}
+        </div>
         """
         popup = folium.Popup(popup_html, max_width=310)
 
@@ -68,14 +74,20 @@ def render_route_map(
             [[row["lat"], row["lon"]], [dest_lat, dest_lon]],
             color=color,
             weight=weight,
-            opacity=0.72,
+            opacity=0.82,
             tooltip=f"{row['origen']} → Almussafes · {label}",
             popup=popup,
         ).add_to(route_map)
 
     for name, data in parkings.items():
-        folium.Marker(
+        bounds.append([float(data["lat"]), float(data["lon"])])
+        folium.CircleMarker(
             [float(data["lat"]), float(data["lon"])],
+            radius=8,
+            color=TEXT,
+            fill=True,
+            fill_color=PRIMARY,
+            fill_opacity=0.95,
             popup=(
                 f"<b>{name}</b><br>"
                 f"Ocupación: {data['ocupacion']}%<br>"
@@ -86,16 +98,16 @@ def render_route_map(
                 f"Motos: {data['motos']}"
             ),
             tooltip=name,
-            icon=folium.Icon(color="purple", icon="parking", prefix="fa"),
         ).add_to(route_map)
 
     for name, data in moto_hubs.items():
+        bounds.append([float(data["lat"]), float(data["lon"])])
         folium.CircleMarker(
             [float(data["lat"]), float(data["lon"])],
             radius=9,
-            color=SUCCESS,
+            color=TEXT,
             fill=True,
-            fill_color=SUCCESS,
+            fill_color=PRIMARY,
             fill_opacity=0.8,
             popup=(
                 f"<b>{name}</b><br>{data['zona']}<br>"
@@ -107,14 +119,17 @@ def render_route_map(
         ).add_to(route_map)
 
     legend = f"""
-    <div style="position: fixed; bottom: 34px; left: 34px; z-index: 9999; background: white; padding: 12px 14px; border: 1px solid #F3D6E5; border-radius: 14px; box-shadow: 0 10px 24px rgba(31,41,55,.14); font-size: 13px;">
+    <div style="position: fixed; bottom: 34px; left: 34px; z-index: 9999; background: {PANEL}; padding: 12px 14px; border: 1px solid {BORDER}; border-radius: 14px; box-shadow: 0 10px 24px rgba(17,17,17,.12); font-size: 13px;">
         <b>Capas del piloto</b><br>
-        <span style="color:{AMBER};">●</span> Ruta caliente<br>
-        <span style="color:{BLUE};">●</span> Conexión a moto<br>
+        <span style="color:{TEXT};">●</span> Ruta caliente<br>
+        <span style="color:{AMBER};">●</span> Ruta con moto<br>
         <span style="color:{PRIMARY};">●</span> Parking incluido<br>
         <span style="color:{PRIMARY_DARK};">●</span> Parkings<br>
         <span style="color:{SUCCESS};">●</span> Hubs de moto
     </div>
     """
     route_map.get_root().html.add_child(folium.Element(legend))
-    st_folium(route_map, use_container_width=True, height=660, returned_objects=[])
+    if len(bounds) > 1:
+        route_map.fit_bounds(bounds, padding=(25, 25))
+    map_html = route_map.get_root().render()
+    components.html(map_html, height=640, scrolling=False)
