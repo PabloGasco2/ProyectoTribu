@@ -1,0 +1,443 @@
+from __future__ import annotations
+
+from datetime import datetime, time, timedelta
+
+import pandas as pd
+import streamlit as st
+
+from modules.data import DemoData
+from modules.logic import access_recommendation, calculate_matches, haversine_km, impact_metrics
+from modules.maps import render_route_map
+from modules.ui import availability_card, badge, feature_card, journey_card, metric_card, page_title, trip_card
+
+
+def render_user_workspace(data: DemoData, persona: str) -> None:
+    if persona == "Pasajero":
+        tabs = st.tabs(["Resumen", "Planificar viaje", "Matching", "Mapa", "Parking + motos", "Paquetes", "Accesibilidad"])
+        with tabs[0]:
+            render_passenger_home(data)
+        with tabs[1]:
+            render_search_trip(data)
+        with tabs[2]:
+            render_matching(data)
+        with tabs[3]:
+            render_route_map(data.trips, data.municipalities, data.parkings, data.moto_hubs)
+        with tabs[4]:
+            render_multimodal(data)
+        with tabs[5]:
+            render_packages(data)
+        with tabs[6]:
+            render_accessibility(data)
+    else:
+        tabs = st.tabs(["Resumen", "Publicar viaje", "Mis plazas", "Paquetes", "Bonificaciones", "Mapa"])
+        with tabs[0]:
+            render_driver_home(data)
+        with tabs[1]:
+            render_publish_trip(data)
+        with tabs[2]:
+            render_driver_seats(data)
+        with tabs[3]:
+            render_driver_packages(data)
+        with tabs[4]:
+            render_driver_incentives(data)
+        with tabs[5]:
+            render_route_map(data.trips, data.municipalities, data.parkings, data.moto_hubs)
+
+
+def render_passenger_home(data: DemoData) -> None:
+    page_title("Tu movilidad diaria a Almussafes", "Una experiencia de trabajador: encontrar coche, llegar al punto de recogida y completar el último tramo.")
+    metrics = impact_metrics(data.trips)
+    cols = st.columns(4)
+    with cols[0]:
+        metric_card("Viajes hoy", str(metrics["active_trips"]), "Rutas activas hacia Almussafes")
+    with cols[1]:
+        metric_card("Precio medio", f"{data.trips['precio'].mean():.2f} €", "Coste estimado por pasajero")
+    with cols[2]:
+        metric_card("Llegada media", "07:39", "Ventana laboral simulada")
+    with cols[3]:
+        metric_card("Tasa de match", f"{metrics['matching_rate']:.0f}%", "Solicitudes emparejadas")
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        feature_card("Reserva coche compartido", "Compara rutas reales desde municipios del área metropolitana y reserva una plaza compatible con tu horario.", ["Ruta caliente"])
+    with c2:
+        feature_card("Completa el último tramo", "La app te propone parking, moto o trayecto a pie hasta el punto exacto de trabajo.", ["Moto disponible"])
+    with c3:
+        feature_card("Controla impacto y coste", "Visualiza CO2 evitado, precio, ocupación y bonificaciones por alta ocupación.", ["3+ ocupantes"])
+
+    st.markdown(
+        """
+        <div class="soft-panel">
+            <div class="card-title">Narrativa del MVP</div>
+            <p>El trabajador no solo busca un coche: recibe una propuesta completa puerta a puerta, con ruta recomendada, acceso al punto de recogida, parking, última milla y trazabilidad de impacto.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.subheader("Disponibilidad ahora")
+    cols = st.columns(4)
+    for idx, (name, parking) in enumerate(data.parkings.items()):
+        with cols[idx % 4]:
+            availability_card(
+                name,
+                parking["ocupacion"],
+                f"{parking['plazas_libres']} plazas libres · {parking['reservas_30m']} reservas próximas",
+                f"{parking['accesibles_libres']} accesibles libres · {parking['cargadores_libres']} cargadores libres · actualizado {parking['ultima_actualizacion']}",
+                parking["estado"],
+                "orange" if parking["ocupacion"] > 75 else "blue",
+            )
+
+
+def render_driver_home(data: DemoData) -> None:
+    page_title("Panel del conductor", "Publica rutas recurrentes, gestiona plazas y accede a incentivos por ocupación.")
+    my_routes = data.trips[data.trips["conductor"].isin(["Marta G.", "Laura P.", "Carlos R."])].head(5)
+    cols = st.columns(4)
+    with cols[0]:
+        metric_card("Rutas activas", "5", "Esta semana")
+    with cols[1]:
+        metric_card("Ingresos estimados", "42 €", "Compensación semanal")
+    with cols[2]:
+        metric_card("Ocupación media", "3,1", "Objetivo: 3+")
+    with cols[3]:
+        metric_card("Bonificaciones", "18 €", "Parking + paquetes")
+
+    st.dataframe(
+        my_routes[["conductor", "origen", "hora_salida", "hora_llegada", "plazas_disponibles", "parking", "valoracion"]],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
+def render_search_trip(data: DemoData) -> None:
+    page_title("Planificar viaje como pasajero", "El resultado prioriza compatibilidad, proximidad al pickup, turno laboral y experiencia multimodal.")
+    with st.form("passenger_search"):
+        col1, col2, col3, col4, col5 = st.columns(5)
+        with col1:
+            origin = st.selectbox("Municipio de origen", [x for x in data.municipalities if x != "Almussafes"], index=0)
+            passengers = st.number_input("Pasajeros", min_value=1, max_value=4, value=1)
+        with col2:
+            shift = st.selectbox("Turno", ["Cualquiera", "Turno mañana", "Turno central", "Turno tarde"])
+            desired_arrival = st.time_input("Hora deseada de llegada", value=time(7, 40))
+        with col3:
+            zone = st.selectbox("Zona destino", ["Cualquiera"] + sorted(data.trips["zona_destino"].unique().tolist()))
+            preference = st.selectbox("Preferencia", ["Menor precio", "Menor desvío", "Mejor valoración", "Vehículo eléctrico/híbrido"])
+        with col4:
+            max_pickup = st.slider("Radio máximo al pickup", 0.5, 5.0, 2.5, 0.5)
+            reduced_mobility = st.checkbox("Movilidad reducida")
+            visual_alert = st.checkbox("Alerta visual")
+            transcription = st.checkbox("Transcripción del chat")
+        with col5:
+            recurrence = st.selectbox("Recurrencia", ["Viaje puntual", "Lunes a viernes", "2-3 días por semana"])
+            locker_need = st.checkbox("Quiero usar locker")
+            moto_needed = st.checkbox("Necesito última milla en moto")
+            only_hot = st.checkbox("Priorizar rutas calientes")
+        search = st.form_submit_button("Buscar viajes compatibles")
+
+    if not search:
+        st.info("Completa el formulario y pulsa buscar para ver recomendaciones en modo demo.")
+        return
+
+    trips = data.trips.copy()
+    trips = trips[trips["plazas_disponibles"] >= passengers]
+    if reduced_mobility:
+        trips = trips[trips["accesible"]]
+    if moto_needed:
+        trips = trips[trips["moto_destino"]]
+    if only_hot:
+        trips = trips[trips["ruta_caliente"]]
+    if shift != "Cualquiera":
+        trips = trips[trips["turno"] == shift]
+    if zone != "Cualquiera":
+        trips = trips[trips["zona_destino"] == zone]
+
+    exact = trips[trips["origen"] == origin]
+    source = exact if not exact.empty else trips
+    if exact.empty:
+        st.warning("No hay un coche que salga exactamente desde tu punto. Te recomendamos desplazarte hasta el punto de recogida más cercano.")
+
+    matches = calculate_matches(source, data.municipalities, origin, desired_arrival.strftime("%H:%M"), passengers, preference)
+    matches = matches[matches["pickup_km"] <= max_pickup].head(5)
+    if matches.empty:
+        st.error("No hay viajes compatibles con esos filtros. El equipo operativo vería esta demanda como no cubierta.")
+        return
+
+    for _, row in matches.iterrows():
+        left, right = st.columns([2.15, 1])
+        with left:
+            trip_card(row, "passenger")
+        with right:
+            mode, instruction, minutes = access_recommendation(row["pickup_km"], row["origen"], row["conductor"])
+            journey_card(mode, instruction, row["pickup_km"], minutes, row["parking"])
+
+    if visual_alert:
+        st.markdown("<div class='success-card'><strong>Alerta visual:</strong> nuevo viaje compatible resaltado y listo para reserva.</div>", unsafe_allow_html=True)
+    if transcription:
+        st.info("Transcripción activada: el chat conductor-pasajero se mostraría con texto y confirmación visual.")
+    if locker_need:
+        st.info("Locker sugerido: Locker Almussafes Industrial, coordinado con llegada al parking de destino.")
+    st.caption(f"Recurrencia seleccionada: {recurrence}. En un producto real esto activaría reservas recurrentes y reglas de cancelación.")
+
+
+def render_matching(data: DemoData) -> None:
+    page_title("Matching inteligente", "Simulación de puntuación basada en proximidad, horario, plazas, valoración, ocupación y preferencias.")
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        origin = st.selectbox("Origen", [x for x in data.municipalities if x != "Almussafes"], index=1, key="match_origin")
+    with c2:
+        arrival = st.time_input("Llegada deseada", value=time(7, 40), key="match_arrival")
+    with c3:
+        passengers = st.number_input("Pasajeros", 1, 4, 1, key="match_passengers")
+    with c4:
+        preference = st.selectbox("Preferencia", ["Menor precio", "Menor desvío", "Mejor valoración", "Vehículo eléctrico/híbrido"], key="match_pref")
+
+    matches = calculate_matches(data.trips, data.municipalities, origin, arrival.strftime("%H:%M"), passengers, preference).head(6)
+    st.markdown(
+        """
+        <div class="soft-panel">
+            <div class="card-title">Variables usadas por el algoritmo</div>
+            <p>Proximidad al punto de recogida, compatibilidad horaria, plazas disponibles, valoración, ocupación, ruta caliente, parking, moto disponible y preferencia del usuario.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    labels = ["Mejor match", "Segundo match", "Alternativa cercana"]
+    for idx, (_, row) in enumerate(matches.head(3).iterrows()):
+        left, right = st.columns([.9, 2.1])
+        with left:
+            metric_card(labels[idx], f"{row['score']}/100", row["origen"])
+            st.progress(int(row["score"]))
+        with right:
+            st.markdown(
+                f"""
+                <div class="card">
+                    <div>{badge('Alta compatibilidad') if row['score'] >= 80 else badge('Alternativa cercana', 'blue')}{badge('Ruta caliente', 'orange') if row['ruta_caliente'] else ''}</div>
+                    <div class="card-title">{row['conductor']} · {row['origen']} → Almussafes</div>
+                    <p>{row['reason']}</p>
+                    <p class="muted">Plazas {row['plazas_disponibles']} · Valoración {row['valoracion']:.1f}/5 · Ocupación {row['ocupacion_actual']}/{row['capacidad']} · {row['tipo_coche']}</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.dataframe(
+        matches[["conductor", "origen", "hora_salida", "hora_llegada", "plazas_disponibles", "pickup_km", "score", "parking"]],
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
+def render_publish_trip(data: DemoData) -> None:
+    page_title("Publicar viaje como conductor", "Formulario operativo para crear una ruta recurrente sin backend real.")
+    with st.form("publish_driver_trip"):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            name = st.text_input("Nombre", value="Elena V.")
+            origin = st.selectbox("Municipio de salida", [x for x in data.municipalities if x != "Almussafes"], index=0)
+            departure = st.time_input("Hora de salida", value=time(7, 5))
+            pickup = st.selectbox("Punto de recogida", ["Estación", "Ayuntamiento", "Parking intermodal", "Avenida principal"])
+        with c2:
+            shift = st.selectbox("Turno asociado", ["Turno mañana", "Turno central", "Turno tarde"])
+            seats = st.number_input("Plazas disponibles", 1, 6, 3)
+            vehicle = st.selectbox("Tipo de vehículo", ["eléctrico", "híbrido", "diésel", "gasolina"])
+            auto_confirm = st.checkbox("Confirmación automática", value=True)
+            packages = st.checkbox("Acepta transportar paquetes", value=True)
+        with c3:
+            zone = st.selectbox("Zona de destino", sorted(data.trips["zona_destino"].unique().tolist()))
+            accessible = st.checkbox("Acepta necesidades de accesibilidad", value=True)
+            parking = st.selectbox("Parking preferido", list(data.parkings.keys()))
+            recurrence = st.selectbox("Recurrencia", ["L-V", "Martes y jueves", "Viaje puntual"])
+            incentives = st.checkbox("Activar incentivos alta ocupación", value=True)
+        publish = st.form_submit_button("Publicar viaje")
+
+    if publish:
+        lat, lon = data.municipalities[origin]
+        dest_lat, dest_lon = data.municipalities["Almussafes"]
+        distance = haversine_km(lat, lon, dest_lat, dest_lon) * 1.18
+        arrival = datetime.combine(datetime.today(), departure) + timedelta(minutes=int(distance / 55 * 60 + 8))
+        impact = seats * 3.8 * (distance / 25)
+        st.success("Viaje publicado correctamente en modo demo.")
+        st.markdown(
+            f"""
+            <div class="card">
+                <div>{badge('Parking incluido')}{badge('3+ ocupantes') if seats >= 3 else ''}{badge('Acepta paquetes') if packages else ''}{badge('Accesible', 'purple') if accessible else ''}</div>
+                <div class="card-title">{name} · {origin} → {zone}</div>
+                <p>Salida <strong>{departure.strftime('%H:%M')}</strong> · Llegada estimada <strong>{arrival.strftime('%H:%M')}</strong> · Turno <strong>{shift}</strong> · Vehículo <strong>{vehicle}</strong></p>
+                <p>Punto de recogida: <strong>{origin} · {pickup}</strong> · Plazas publicadas: <strong>{seats}</strong> · Parking: <strong>{parking}</strong></p>
+                <p>Impacto si se completa: <strong>{impact:.1f} kg de CO2 evitado</strong></p>
+                <p class="muted">Confirmación: {'automática' if auto_confirm else 'manual'} · Recurrencia: {recurrence} · Bonificación: {'20% de descuento de parking + prioridad en matching' if seats >= 3 and incentives else 'sin bonificación automática en esta configuración'}.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
+def render_driver_seats(data: DemoData) -> None:
+    page_title("Mis plazas y reservas", "Vista simulada de solicitudes pendientes y ocupación del vehículo.")
+    rows = data.passengers.head(7).copy()
+    rows["Conductor sugerido"] = ["Marta G.", "Laura P.", "Carlos R.", "Amparo S.", "Noelia C.", "Javier M.", "Pau L."]
+    st.dataframe(rows, use_container_width=True, hide_index=True)
+    if st.button("Confirmar solicitudes seleccionadas"):
+        st.success("Solicitudes confirmadas en modo demo. Los pasajeros recibirían confirmación y punto de recogida.")
+
+
+def render_multimodal(data: DemoData) -> None:
+    page_title("Parking y motos compartidas", "Integración multimodal para parkings, bonificaciones y última milla.")
+    cols = st.columns(4)
+    for idx, (name, parking) in enumerate(data.parkings.items()):
+        with cols[idx % 4]:
+            status_variant = "orange" if parking["ocupacion"] > 75 else "blue"
+            st.markdown(
+                f"""
+                <div class="card">
+                    <div>{badge(parking['estado'], status_variant)}{badge('Accesible', 'purple') if parking['accesible'] else ''}</div>
+                    <div class="card-title">{name}</div>
+                    <p>Plazas libres: <strong>{parking['plazas_libres']}</strong> / {parking['plazas_totales']} · reservas 30 min: <strong>{parking['reservas_30m']}</strong></p>
+                    <p>Ocupación: <strong>{parking['ocupacion']}%</strong> · Descuento: <strong>{parking['descuento']}</strong></p>
+                    <p class="muted">Accesibles libres: {parking['accesibles_libres']} · cargadores libres: {parking['cargadores_libres']} · actualizado {parking['ultima_actualizacion']}</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.progress(int(parking["ocupacion"]))
+
+    st.subheader("Hubs de moto")
+    for hub, info in data.moto_hubs.items():
+        left, right = st.columns([3, 1])
+        with left:
+            st.markdown(
+                f"""
+                <div class="card-flat">
+                    <div class="card-title">{hub}</div>
+                    <p>{info['zona']} · <strong>{info['motos_disponibles']} disponibles</strong> / {info['motos_totales']} · reservadas <strong>{info['reservadas']}</strong> · mantenimiento <strong>{info['mantenimiento']}</strong></p>
+                    <p class="muted">Batería media {info['bateria']}% · reposición estimada {info['sla_reposicion']}</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with right:
+            if st.button("Reservar moto", key=f"user_moto_{hub}"):
+                st.success(f"Moto reservada en {hub}.")
+
+    st.markdown(
+        """
+        <div class="soft-panel">
+            <div class="card-title">Flujo del usuario</div>
+            <div class="journey-step"><strong>1.</strong> Comparte coche hasta un parking asociado.</div>
+            <div class="journey-step"><strong>2.</strong> El sistema aplica descuento si llegan 3 o más ocupantes.</div>
+            <div class="journey-step"><strong>3.</strong> Si el destino final está alejado, reserva una moto compartida.</div>
+            <div class="journey-step"><strong>4.</strong> Tribbu registra impacto, ocupación y bonificación.</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_packages(data: DemoData) -> None:
+    page_title("Paquetería y lockers", "Piloto de logística colaborativa ligado a rutas recurrentes y puntos verificados.")
+    send, carry = st.tabs(["Enviar paquete", "Transportar paquete"])
+    with send:
+        with st.form("package_send"):
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                origin = st.selectbox("Origen del paquete", [x for x in data.municipalities if x != "Almussafes"])
+                destination = st.selectbox("Destino", ["Área industrial de Almussafes", "Almussafes centro"])
+            with c2:
+                size = st.selectbox("Tamaño", ["pequeño", "mediano", "grande"])
+                urgency = st.selectbox("Urgencia", ["hoy", "mañana", "esta semana"])
+            with c3:
+                locker = st.selectbox("Locker de entrega", data.lockers, index=3)
+                price = {"pequeño": 2.0, "mediano": 3.5, "grande": 5.5}[size] + {"hoy": 1.5, "mañana": 0.8, "esta semana": 0.0}[urgency]
+                st.metric("Precio estimado", f"{price:.2f} €")
+            submit = st.form_submit_button("Buscar conductores")
+        if submit:
+            compatible = data.trips[data.trips["acepta_paquetes"]].head(6)
+            for _, row in compatible.iterrows():
+                st.markdown(
+                    f"""
+                    <div class="card-flat">
+                        <div>{badge('Acepta paquetes')}{badge('Locker integrado', 'purple')}</div>
+                        <div class="card-title">{row['conductor']} · {row['origen']} → Almussafes</div>
+                        <p class="muted">Entrega sugerida en {locker} · Precio {price:.2f} € · Salida {row['hora_salida']}</p>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+    with carry:
+        compatible = data.trips[data.trips["acepta_paquetes"]].head(8)
+        for idx, (_, row) in enumerate(compatible.iterrows()):
+            comp = 1.5 + min(row["distancia_km"] / 20, 3)
+            st.markdown(
+                f"""
+                <div class="card-flat">
+                    <div class="card-title">{row['origen']} → Almussafes · {row['conductor']}</div>
+                    <p>Espacio: <strong>{'mediano' if row['plazas_disponibles'] >= 2 else 'pequeño'}</strong> · Compensación: <strong>{comp:.2f} €</strong></p>
+                    <p class="muted">Recogida: {data.lockers[idx % len(data.lockers)]} · Entrega: Locker Almussafes Industrial</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+    st.subheader("Disponibilidad de lockers")
+    st.dataframe(data.locker_activity, use_container_width=True, hide_index=True)
+    st.warning("Funcionalidad piloto: requeriría condiciones específicas de responsabilidad, trazabilidad, verificación de identidad y límites de contenido transportable.")
+
+
+def render_driver_packages(data: DemoData) -> None:
+    page_title("Paquetes asignables a mi ruta", "Compensación adicional por transportar paquetes entre lockers verificados.")
+    rows = pd.DataFrame(
+        {
+            "Locker origen": ["Locker Valencia Sur", "Locker Silla Intermodal", "Locker Torrent Avinguda"],
+            "Locker destino": ["Locker Almussafes Industrial", "Locker Almussafes Industrial", "Locker Almussafes Industrial"],
+            "Tamaño": ["pequeño", "mediano", "pequeño"],
+            "Compensación": ["2,20 €", "3,10 €", "2,00 €"],
+            "Estado": ["Disponible", "Reservado", "Disponible"],
+        }
+    )
+    st.dataframe(rows, use_container_width=True, hide_index=True)
+
+
+def render_driver_incentives(data: DemoData) -> None:
+    page_title("Bonificaciones del conductor", "Incentivos simulados por ocupación, vehículo eficiente, puntualidad y paquetes.")
+    cols = st.columns(4)
+    with cols[0]:
+        metric_card("Parking 3+", "18 €", "Acumulado mensual")
+    with cols[1]:
+        metric_card("Vehículo eficiente", "12 €", "Eléctrico/híbrido")
+    with cols[2]:
+        metric_card("Puntualidad", "96%", "Llegadas en ventana")
+    with cols[3]:
+        metric_card("Paquetes", "8 €", "Compensación extra")
+    st.markdown("<div class='success-card'><strong>Siguiente incentivo:</strong> completa dos viajes con 3 ocupantes para desbloquear prioridad en rutas calientes.</div>", unsafe_allow_html=True)
+
+
+def render_accessibility(data: DemoData) -> None:
+    page_title("Accesibilidad", "Preferencias de inclusión integradas en búsqueda, matching y comunicación.")
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        visual = st.toggle("Activar alerta visual", value=True)
+    with c2:
+        transcription = st.toggle("Activar transcripción", value=True)
+    with c3:
+        accessible_points = st.toggle("Solo puntos accesibles", value=False)
+    with c4:
+        compatible = st.toggle("Conductores compatibles", value=True)
+
+    features = [
+        ("Chat transcrito", "Mensajes de conductor y pasajero disponibles como texto y confirmación visual."),
+        ("Alertas visuales", "Cambios de estado destacados en tarjetas de alta visibilidad."),
+        ("Puntos accesibles", "Prioridad para parkings y recogidas con itinerario accesible."),
+        ("Conductores compatibles", "Filtro de conductores que aceptan movilidad reducida."),
+    ]
+    cols = st.columns(4)
+    for idx, (title, body) in enumerate(features):
+        with cols[idx]:
+            feature_card(title, body, ["Accesibilidad"])
+    if visual:
+        st.markdown("<div class='success-card'><strong>Nuevo viaje compatible detectado:</strong> Laura P. sale desde Silla a las 07:18 con punto accesible y moto en destino.</div>", unsafe_allow_html=True)
+    if transcription:
+        st.info("Transcripción activa para confirmaciones, cambios de ruta y mensajes de llegada.")
+    if compatible:
+        df = data.trips[data.trips["accesible"]][["conductor", "origen", "hora_salida", "parking", "valoracion"]].head(10)
+        st.dataframe(df, use_container_width=True, hide_index=True)
+    if accessible_points:
+        st.info("Se mostrarían únicamente Parking Almussafes Norte, Área Industrial Sur y Disuasorio Silla.")
