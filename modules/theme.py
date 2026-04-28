@@ -45,9 +45,23 @@ def apply_theme() -> None:
             color: {TEXT};
         }}
 
+        header[data-testid="stHeader"] {{
+            height: 0;
+            min-height: 0;
+            background: transparent;
+            visibility: hidden;
+        }}
+
+        div[data-testid="stToolbar"],
+        div[data-testid="stDecoration"],
+        div[data-testid="stStatusWidget"],
+        #MainMenu {{
+            display: none !important;
+        }}
+
         .block-container {{
             max-width: 1180px;
-            padding-top: 1rem;
+            padding-top: .35rem;
             padding-bottom: 0;
         }}
 
@@ -322,15 +336,26 @@ def apply_theme() -> None:
         }}
 
         div[role="radiogroup"] label {{
-            background: {PANEL};
-            border: 1px solid {BORDER};
-            border-radius: 14px;
-            padding: 9px 12px;
+            background: {TEXT} !important;
+            border: 1px solid {TEXT} !important;
+            border-radius: 8px !important;
+            padding: 10px 14px !important;
+            min-height: 42px;
+            box-shadow: none;
+        }}
+
+        div[role="radiogroup"] label * {{
+            color: #FFFFFF !important;
+            font-weight: 850 !important;
         }}
 
         div[role="radiogroup"] label:has(input:checked) {{
-            background: {PRIMARY};
+            background: {PRIMARY} !important;
             border-color: {TEXT};
+        }}
+
+        div[role="radiogroup"] label:has(input:checked) * {{
+            color: {TEXT} !important;
         }}
 
         .stTabs [data-baseweb="tab-list"] {{

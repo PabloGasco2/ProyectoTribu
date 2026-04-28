@@ -7,6 +7,53 @@ import streamlit.components.v1 as components
 from modules.theme import AMBER, BORDER, MUTED, PANEL, PRIMARY, PRIMARY_DARK, SUCCESS, TEXT
 
 
+def _synthetic_start(lat: float, lon: float, distance_km: float, route_id: int) -> tuple[float, float]:
+    direction = -1 if route_id % 2 == 0 else 1
+    capped_distance = min(distance_km, 4.5)
+    lat_shift = direction * capped_distance / 111
+    lon_shift = -direction * capped_distance / (111 * 0.78)
+    return lat + lat_shift, lon + lon_shift
+
+
+def _segment_popup(title: str, transport: str, minutes: int, price: float, detail: str) -> folium.Popup:
+    return folium.Popup(
+        f"""
+        <div style="font-family: Inter, Arial; min-width: 240px;">
+            <b>{title}</b><br>
+            Transporte: {transport}<br>
+            Tiempo estimado: {minutes} min<br>
+            Precio estimado: {price:.2f} €<br><br>
+            {detail}
+        </div>
+        """,
+        max_width=320,
+    )
+
+
+def _add_segment(
+    route_map: folium.Map,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    color: str,
+    title: str,
+    transport: str,
+    minutes: int,
+    price: float,
+    detail: str,
+    weight: int = 4,
+    dash_array: str | None = None,
+) -> None:
+    folium.PolyLine(
+        [start, end],
+        color=color,
+        weight=weight,
+        opacity=0.92,
+        dash_array=dash_array,
+        tooltip=f"{transport} · {minutes} min · {price:.2f} €",
+        popup=_segment_popup(title, transport, minutes, price, detail),
+    ).add_to(route_map)
+
+
 def render_route_map(
     trips: pd.DataFrame,
     municipalities: dict[str, tuple[float, float]],
@@ -14,75 +61,120 @@ def render_route_map(
     moto_hubs: dict[str, dict[str, object]],
     map_key: str = "tribbu_route_map",
 ) -> None:
-    route_map = folium.Map(location=[39.34, -0.405], zoom_start=10, tiles="OpenStreetMap", control_scale=True)
+    route_map = folium.Map(
+        location=[39.34, -0.405],
+        zoom_start=10,
+        tiles="OpenStreetMap",
+        control_scale=True,
+    )
     dest_lat, dest_lon = municipalities["Almussafes"]
+    destination = (dest_lat, dest_lon)
     bounds = [[dest_lat, dest_lon]]
 
     folium.Marker(
-        [dest_lat, dest_lon],
+        destination,
         popup="<b>Área industrial de Almussafes</b><br>Destino laboral del piloto",
         tooltip="Área industrial de Almussafes",
         icon=folium.Icon(color="black", icon="briefcase", prefix="fa"),
     ).add_to(route_map)
 
     for _, row in trips.iterrows():
-        bounds.append([float(row["lat"]), float(row["lon"])])
-        if row["ruta_caliente"]:
-            color = TEXT
-            label = "Ruta caliente"
-            weight = 4
-        elif row["moto_destino"]:
-            color = AMBER
-            label = "Ruta con moto"
-            weight = 3
-        elif row["parking"]:
-            color = PRIMARY
-            label = "Ruta con parking"
-            weight = 3
-        else:
-            color = MUTED
-            label = "Ruta normal"
-            weight = 3
+        pickup = (float(row["lat"]), float(row["lon"]))
+        access_km = float(row.get("pickup_access_km", 0.8))
+        access_minutes = int(row.get("pickup_access_minutes", 8))
+        user_start = _synthetic_start(pickup[0], pickup[1], access_km, int(row["id"]))
+
+        parking_data = parkings.get(row["parking"], {})
+        parking_point = (
+            float(parking_data.get("lat", dest_lat)),
+            float(parking_data.get("lon", dest_lon)),
+        )
+
+        bounds.extend([list(user_start), list(pickup), list(parking_point)])
+
+        route_type = "Ruta caliente" if row["ruta_caliente"] else "Ruta con moto" if row["moto_destino"] else "Ruta con parking"
+        access_transport = str(row.get("pickup_access_mode", "a pie"))
+        access_price = 0.0 if access_transport in ["a pie", "en bici"] else 1.20
+        car_minutes = max(12, int(float(row["distancia_km"]) / 52 * 60))
+        last_mile_transport = "Moto compartida" if row["moto_destino"] else "A pie"
+        last_mile_minutes = 6 if row["moto_destino"] else 10
+        last_mile_price = 1.10 if row["moto_destino"] else 0.0
+
+        total_minutes = access_minutes + car_minutes + last_mile_minutes
+        total_price = access_price + float(row["precio"]) + last_mile_price
 
         popup_html = f"""
-        <div style="font-family: Inter, Arial; min-width: 250px;">
+        <div style="font-family: Inter, Arial; min-width: 260px;">
             <b>{row['origen']} → Almussafes</b><br>
             {row['conductor']} · {row.get('turno', 'Turno mañana')}<br><br>
             <b>Salida</b>: {row['hora_salida']} desde {row.get('punto_recogida', row['origen'])}<br>
             <b>Llegada</b>: {row['hora_llegada']} · {row.get('zona_destino', 'Área industrial')}<br>
             <b>Plazas</b>: {row['plazas_disponibles']} libres · {row.get('plazas_reservadas', row['ocupacion_actual'])} reservadas<br>
-            <b>Precio</b>: {row['precio']:.2f} € · <b>CO2</b>: {row['co2_evitado']} kg<br><br>
-            <b>Cómo llegar al punto de recogida</b><br>
-            Desde {row['origen']}: {row.get('pickup_access_mode', 'a pie')} durante {row.get('pickup_access_km', 0.8):.1f} km ({row.get('pickup_access_minutes', 8)} min).<br>
-            Después: coche compartido hasta {row['parking']}.<br>
-            Tipo: {label}
+            <b>Tiempo total</b>: {total_minutes} min · <b>Precio total</b>: {total_price:.2f} €<br><br>
+            <b>Tramos</b><br>
+            1. {access_transport}: {access_minutes} min · {access_price:.2f} €<br>
+            2. Coche compartido: {car_minutes} min · {float(row['precio']):.2f} €<br>
+            3. {last_mile_transport}: {last_mile_minutes} min · {last_mile_price:.2f} €<br><br>
+            Tipo: {route_type}
         </div>
         """
-        popup = folium.Popup(popup_html, max_width=310)
+        trip_popup = folium.Popup(popup_html, max_width=340)
+
+        _add_segment(
+            route_map,
+            user_start,
+            pickup,
+            AMBER,
+            f"Acceso al punto de recogida · {row['origen']}",
+            access_transport,
+            access_minutes,
+            access_price,
+            f"Desde la zona del usuario hasta {row.get('punto_recogida', row['origen'])}.",
+            weight=3,
+            dash_array="8,8",
+        )
+        _add_segment(
+            route_map,
+            pickup,
+            parking_point,
+            TEXT,
+            f"Coche compartido · {row['origen']} → Almussafes",
+            "Coche compartido",
+            car_minutes,
+            float(row["precio"]),
+            f"Conductor {row['conductor']}. Salida {row['hora_salida']}, llegada prevista {row['hora_llegada']}.",
+            weight=5 if row["ruta_caliente"] else 4,
+        )
+        _add_segment(
+            route_map,
+            parking_point,
+            destination,
+            AMBER if row["moto_destino"] else MUTED,
+            f"Última milla · {row['parking']}",
+            last_mile_transport,
+            last_mile_minutes,
+            last_mile_price,
+            f"Desde {row['parking']} hasta {row.get('zona_destino', 'Área industrial de Almussafes')}.",
+            weight=3,
+            dash_array="4,7",
+        )
 
         folium.CircleMarker(
-            [row["lat"], row["lon"]],
-            radius=8 if row["ruta_caliente"] else 6,
-            color=color,
+            pickup,
+            radius=7,
+            color=TEXT,
             fill=True,
-            fill_color=color,
-            fill_opacity=0.9,
-            popup=popup,
-            tooltip=f"{row['origen']} · {row['conductor']}",
-        ).add_to(route_map)
-        folium.PolyLine(
-            [[row["lat"], row["lon"]], [dest_lat, dest_lon]],
-            color=color,
-            weight=weight,
-            opacity=0.82,
-            tooltip=f"{row['origen']} → Almussafes · {label}",
-            popup=popup,
+            fill_color=PRIMARY,
+            fill_opacity=0.95,
+            popup=trip_popup,
+            tooltip=f"Pickup · {row['origen']} · {total_minutes} min · {total_price:.2f} €",
         ).add_to(route_map)
 
     for name, data in parkings.items():
-        bounds.append([float(data["lat"]), float(data["lon"])])
+        parking_location = (float(data["lat"]), float(data["lon"]))
+        bounds.append(list(parking_location))
         folium.CircleMarker(
-            [float(data["lat"]), float(data["lon"])],
+            parking_location,
             radius=8,
             color=TEXT,
             fill=True,
@@ -97,13 +189,14 @@ def render_route_map(
                 f"Descuento alta ocupación: {data['descuento']}<br>"
                 f"Motos: {data['motos']}"
             ),
-            tooltip=name,
+            tooltip=f"{name} · {data['plazas_libres']} plazas libres",
         ).add_to(route_map)
 
     for name, data in moto_hubs.items():
-        bounds.append([float(data["lat"]), float(data["lon"])])
+        hub_location = (float(data["lat"]), float(data["lon"]))
+        bounds.append(list(hub_location))
         folium.CircleMarker(
-            [float(data["lat"]), float(data["lon"])],
+            hub_location,
             radius=9,
             color=TEXT,
             fill=True,
@@ -115,17 +208,16 @@ def render_route_map(
                 f"Reservadas: {data['reservadas']} · Mantenimiento: {data['mantenimiento']}<br>"
                 f"Batería media: {data['bateria']}% · Reposición: {data['sla_reposicion']}"
             ),
-            tooltip=name,
+            tooltip=f"{name} · {data['motos_disponibles']} motos",
         ).add_to(route_map)
 
     legend = f"""
     <div style="position: fixed; bottom: 34px; left: 34px; z-index: 9999; background: {PANEL}; padding: 12px 14px; border: 1px solid {BORDER}; border-radius: 14px; box-shadow: 0 10px 24px rgba(17,17,17,.12); font-size: 13px;">
-        <b>Capas del piloto</b><br>
-        <span style="color:{TEXT};">●</span> Ruta caliente<br>
-        <span style="color:{AMBER};">●</span> Ruta con moto<br>
-        <span style="color:{PRIMARY};">●</span> Parking incluido<br>
-        <span style="color:{PRIMARY_DARK};">●</span> Parkings<br>
-        <span style="color:{SUCCESS};">●</span> Hubs de moto
+        <b>Tramos de ruta</b><br>
+        <span style="color:{AMBER};">━</span> Acceso al pickup<br>
+        <span style="color:{TEXT};">━</span> Coche compartido<br>
+        <span style="color:{AMBER};">━</span> Moto / última milla<br>
+        <span style="color:{PRIMARY};">●</span> Parking y hubs
     </div>
     """
     route_map.get_root().html.add_child(folium.Element(legend))
