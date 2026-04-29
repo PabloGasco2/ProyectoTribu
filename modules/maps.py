@@ -4,6 +4,7 @@ import folium
 import pandas as pd
 import streamlit.components.v1 as components
 
+from modules.logic import route_segment_estimates
 from modules.theme import AMBER, BORDER, MUTED, PANEL, PRIMARY, PRIMARY_DARK, SUCCESS, TEXT
 
 
@@ -73,15 +74,16 @@ def render_route_map(
 
     folium.Marker(
         destination,
-        popup="<b>Área industrial de Almussafes</b><br>Destino laboral del piloto",
+        popup="<b>Área industrial de Almussafes</b><br>Destino laboral principal",
         tooltip="Área industrial de Almussafes",
         icon=folium.Icon(color="black", icon="briefcase", prefix="fa"),
     ).add_to(route_map)
 
     for _, row in trips.iterrows():
         pickup = (float(row["lat"]), float(row["lon"]))
-        access_km = float(row.get("pickup_access_km", 0.8))
-        access_minutes = int(row.get("pickup_access_minutes", 8))
+        segments = route_segment_estimates(row, parkings, destination)
+        access_km = float(segments["access_km"])
+        access_minutes = int(segments["access_minutes"])
         user_start = _synthetic_start(pickup[0], pickup[1], access_km, int(row["id"]))
 
         parking_data = parkings.get(row["parking"], {})
@@ -93,14 +95,14 @@ def render_route_map(
         bounds.extend([list(user_start), list(pickup), list(parking_point)])
 
         route_type = "Ruta caliente" if row["ruta_caliente"] else "Ruta con moto" if row["moto_destino"] else "Ruta con parking"
-        access_transport = str(row.get("pickup_access_mode", "a pie"))
-        access_price = 0.0 if access_transport in ["a pie", "en bici"] else 1.20
-        car_minutes = max(12, int(float(row["distancia_km"]) / 52 * 60))
-        last_mile_transport = "Moto compartida" if row["moto_destino"] else "A pie"
-        last_mile_minutes = 6 if row["moto_destino"] else 10
+        access_transport = str(segments["access_transport"])
+        access_price = 0.0 if access_transport == "a pie" else 1.20
+        car_minutes = int(segments["car_minutes"])
+        last_mile_transport = str(segments["last_mile_transport"])
+        last_mile_minutes = int(segments["last_mile_minutes"])
         last_mile_price = 1.10 if row["moto_destino"] else 0.0
 
-        total_minutes = access_minutes + car_minutes + last_mile_minutes
+        total_minutes = int(segments["total_minutes"])
         total_price = access_price + float(row["precio"]) + last_mile_price
 
         popup_html = f"""
@@ -111,10 +113,13 @@ def render_route_map(
             <b>Llegada</b>: {row['hora_llegada']} · {row.get('zona_destino', 'Área industrial')}<br>
             <b>Plazas</b>: {row['plazas_disponibles']} libres · {row.get('plazas_reservadas', row['ocupacion_actual'])} reservadas<br>
             <b>Tiempo total</b>: {total_minutes} min · <b>Precio total</b>: {total_price:.2f} €<br><br>
-            <b>Tramos</b><br>
-            1. {access_transport}: {access_minutes} min · {access_price:.2f} €<br>
-            2. Coche compartido: {car_minutes} min · {float(row['precio']):.2f} €<br>
-            3. {last_mile_transport}: {last_mile_minutes} min · {last_mile_price:.2f} €<br><br>
+            <b>Tramos calculados</b><br>
+            Distancia total: {segments['total_km']} km<br>
+            1. {access_transport}: {segments['access_km']} km a {'9' if access_transport == 'a pie' else '45'} km/h - {access_minutes} min - {access_price:.2f} EUR<br>
+            2. Coche urbano: {segments['car_urban_km']} km a 30 km/h<br>
+            3. Coche carretera/autovia: {segments['car_road_km']} km a 100 km/h<br>
+            4. Coche compartido total: {segments['car_total_km']} km - {car_minutes} min - {float(row['precio']):.2f} EUR<br>
+            5. {last_mile_transport}: {segments['last_mile_km']} km a {'45' if last_mile_transport == 'Moto compartida' else '9'} km/h - {last_mile_minutes} min - {last_mile_price:.2f} EUR<br><br>
             Tipo: {route_type}
         </div>
         """
@@ -129,7 +134,7 @@ def render_route_map(
             access_transport,
             access_minutes,
             access_price,
-            f"Desde la zona del usuario hasta {row.get('punto_recogida', row['origen'])}.",
+            f"{segments['access_km']} km hasta {row.get('punto_recogida', row['origen'])}. Velocidad usada: {'9 km/h andando' if access_transport == 'a pie' else '45 km/h en moto'}.",
             weight=3,
             dash_array="8,8",
         )
@@ -142,7 +147,7 @@ def render_route_map(
             "Coche compartido",
             car_minutes,
             float(row["precio"]),
-            f"Conductor {row['conductor']}. Salida {row['hora_salida']}, llegada prevista {row['hora_llegada']}.",
+            f"Conductor {row['conductor']}. {segments['car_urban_km']} km urbanos a 30 km/h y {segments['car_road_km']} km de carretera/autovia a 100 km/h.",
             weight=5 if row["ruta_caliente"] else 4,
         )
         _add_segment(

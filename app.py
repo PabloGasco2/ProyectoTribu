@@ -1,10 +1,13 @@
 # pip install -r requirements.txt
 
+#p
+
+
 from __future__ import annotations
 
 import streamlit as st
 
-from modules.data import load_demo_data
+from modules.data import load_app_data
 from modules.theme import apply_theme
 from modules.ui import app_shell, compact_header, official_footer, persona_summary, selection_card
 from modules.views.tribbu import render_tribbu_workspace
@@ -21,7 +24,7 @@ st.set_page_config(
 
 def main() -> None:
     apply_theme()
-    data = load_demo_data()
+    data = load_app_data()
 
     if "workspace" not in st.session_state:
         app_shell()

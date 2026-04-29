@@ -18,9 +18,9 @@ def app_shell() -> None:
     st.markdown(
         """
         <div class="landing">
-            <div class="landing-mark">Piloto Almussafes</div>
+            <div class="landing-mark">Almussafes Mobility Hub</div>
             <h1>Tribbu | Almussafes</h1>
-            <p>Prototipo profesional de movilidad compartida para trabajadores del área industrial de Almussafes. Coche compartido, rutas, parking, motos, lockers, accesibilidad e indicadores operativos en una experiencia sencilla.</p>
+            <p>Plataforma de movilidad compartida para trabajadores del Área industrial de Almussafes. Coche compartido, rutas, parking, motos, lockers, accesibilidad e indicadores operativos en una experiencia integrada.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -62,8 +62,8 @@ def persona_summary(workspace: str, persona: str) -> None:
     copy = {
         "Pasajero": "Busca un viaje, revisa cómo llegar al punto de recogida y completa el trayecto con parking, moto o locker.",
         "Conductor": "Publica una ruta, gestiona plazas, acepta paquetes y consulta bonificaciones.",
-        "Equipo Tribbu": "Supervisa demanda, rutas calientes, operación multimodal, KPIs y alertas del piloto.",
-    }.get(persona, "Experiencia del piloto")
+        "Equipo Tribbu": "Supervisa demanda, rutas calientes, operación multimodal, KPIs y alertas de la red.",
+    }.get(persona, "Experiencia Tribbu")
     st.markdown(
         f"""
         <div class="persona-banner">
@@ -83,8 +83,8 @@ def official_footer() -> None:
             <div class="footer-grid">
                 <div>
                     <strong>Tribbu Mobility S.L.</strong><br>
-                    Prototipo comercial para el piloto Almussafes<br>
-                    CIF demo: B00000000
+                    Servicio operativo para empresas y trabajadores<br>
+                    CIF: B72941863
                 </div>
                 <div>
                     <strong>Contacto</strong><br>
@@ -183,6 +183,13 @@ def trip_card(row: pd.Series, prefix: str, reserve: bool = True) -> None:
         tags.append(badge("3+ ocupantes"))
     if "turno" in row:
         tags.append(badge(row["turno"], "blue"))
+    co2_passenger = float(row["co2_pasajero"]) if "co2_pasajero" in row else float(row["distancia_km"]) * 0.12
+    carried_passengers = int(row["plazas_reservadas"]) if "plazas_reservadas" in row else max(int(row["ocupacion_actual"]) - 1, 0)
+    co2_driver = co2_passenger * carried_passengers
+    if prefix.startswith("driver"):
+        co2_text = f"{co2_driver:.1f} kg ({co2_passenger:.1f} kg x {carried_passengers} pasajeros)"
+    else:
+        co2_text = f"{co2_passenger:.1f} kg (0,12 kg x {float(row['distancia_km']):.1f} km)"
 
     st.markdown(
         f"""
@@ -199,14 +206,14 @@ def trip_card(row: pd.Series, prefix: str, reserve: bool = True) -> None:
             <p class="muted">
                 Pickup: <strong>{row['punto_recogida'] if 'punto_recogida' in row else row['origen']}</strong><br>
                 Zona destino: <strong>{row['zona_destino'] if 'zona_destino' in row else 'Área industrial'}</strong><br>
-                CO2 evitado: <strong>{row['co2_evitado']:.1f} kg</strong> · Parking: <strong>{row['parking']}</strong>
+                CO2 evitado: <strong>{co2_text}</strong> · Parking: <strong>{row['parking']}</strong>
             </p>
         </div>
         """,
         unsafe_allow_html=True,
     )
     if reserve and st.button("Reservar plaza", key=f"{prefix}_reserve_{row['id']}"):
-        st.success(f"Reserva simulada enviada a {row['conductor']}. La plaza queda prebloqueada durante 5 minutos.")
+        st.success(f"Reserva enviada a {row['conductor']}. La plaza queda prebloqueada durante 5 minutos.")
 
 
 def journey_card(mode: str, instruction: str, distance: float, minutes: int, parking: str) -> None:

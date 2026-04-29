@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from modules.logic import haversine_km
+from modules.logic import access_mode_for_distance, haversine_km, travel_minutes, WALK_SPEED_KMH, MOTO_SPEED_KMH
 
 
 MUNICIPALITIES = {
@@ -129,6 +129,9 @@ MOTO_HUBS = {
         "mantenimiento": 3,
         "bateria": 82,
         "zona": "Área industrial central",
+        "parking": "Parking Almussafes Norte",
+        "matricula": "4821 KLM",
+        "plaza_parking": "43/180",
         "sla_reposicion": "11 min",
     },
     "Moto Hub Parking Norte": {
@@ -140,6 +143,9 @@ MOTO_HUBS = {
         "mantenimiento": 2,
         "bateria": 76,
         "zona": "Parking Almussafes Norte",
+        "parking": "Parking Almussafes Norte",
+        "matricula": "7394 MNP",
+        "plaza_parking": "58/180",
         "sla_reposicion": "14 min",
     },
     "Moto Hub Área Industrial Sur": {
@@ -151,6 +157,9 @@ MOTO_HUBS = {
         "mantenimiento": 3,
         "bateria": 69,
         "zona": "Área Industrial Sur",
+        "parking": "Parking Área Industrial Sur",
+        "matricula": "6158 RST",
+        "plaza_parking": "27/140",
         "sla_reposicion": "18 min",
     },
     "Moto Hub Silla": {
@@ -162,9 +171,43 @@ MOTO_HUBS = {
         "mantenimiento": 3,
         "bateria": 73,
         "zona": "Intermodal Silla",
+        "parking": "Parking Disuasorio Silla",
+        "matricula": "9042 BCD",
+        "plaza_parking": "16/95",
         "sla_reposicion": "20 min",
     },
 }
+
+
+MOTO_RESERVATION_DETAILS = {
+    "Moto Hub Almussafes": {
+        "parking": "Parking Almussafes Norte",
+        "matricula": "4821 KLM",
+        "plaza_parking": "43/180",
+    },
+    "Moto Hub Parking Norte": {
+        "parking": "Parking Almussafes Norte",
+        "matricula": "7394 MNP",
+        "plaza_parking": "58/180",
+    },
+    "Moto Hub Área Industrial Sur": {
+        "parking": "Parking Área Industrial Sur",
+        "matricula": "6158 RST",
+        "plaza_parking": "27/140",
+    },
+    "Moto Hub Silla": {
+        "parking": "Parking Disuasorio Silla",
+        "matricula": "9042 BCD",
+        "plaza_parking": "16/95",
+    },
+}
+
+
+def _build_moto_hubs() -> dict[str, dict[str, object]]:
+    return {
+        hub: {**info, **MOTO_RESERVATION_DETAILS.get(hub, {})}
+        for hub, info in MOTO_HUBS.items()
+    }
 
 
 LOCKERS = [
@@ -180,7 +223,7 @@ LOCKERS = [
 
 
 @dataclass(frozen=True)
-class DemoData:
+class AppData:
     municipalities: dict[str, tuple[float, float]]
     trips: pd.DataFrame
     passengers: pd.DataFrame
@@ -247,12 +290,16 @@ def _build_trips() -> pd.DataFrame:
             moto = parking in ["Parking Almussafes Norte", "Parking Área Industrial Sur"] or origin in ["Silla", "Torrent", "Catarroja"]
             accessible = vehicle in ["eléctrico", "híbrido"] or parking != "Parking Intermodal Catarroja"
             package = offset != 1 or origin in ["Valencia", "Silla", "Torrent", "Gandía"]
-            avoided = max(occupancy - 1, 0) * 3.8 * (distance / 25)
+            co2_per_passenger = 0.12 * distance
+            avoided = co2_per_passenger * max(occupancy - 1, 0)
             rating = round(4.35 + ((origin_index + offset * 2) % 7) * 0.08, 1)
             pickup_name = f"{origin} · punto {['estación', 'ayuntamiento', 'avenida principal', 'parking intermodal'][offset % 4]}"
             pickup_access_km = [0.6, 1.4, 2.6, 4.2][offset % 4]
-            pickup_access_mode = "a pie" if pickup_access_km < 1 else "en bici" if pickup_access_km <= 3 else "en moto compartida o transporte público"
+            pickup_access_mode = access_mode_for_distance(pickup_access_km)
+            pickup_access_speed = WALK_SPEED_KMH if pickup_access_mode == "a pie" else MOTO_SPEED_KMH
+            pickup_access_minutes = travel_minutes(pickup_access_km, pickup_access_speed, 4 if pickup_access_mode == "a pie" else 2)
             confirmation = ["Confirmación automática", "Requiere aprobación", "Solo empresa verificada"][(origin_index + offset) % 3]
+            pickup_access_mode = access_mode_for_distance(pickup_access_km)
             rows.append(
                 {
                     "id": idx,
@@ -266,7 +313,7 @@ def _build_trips() -> pd.DataFrame:
                     "punto_recogida": pickup_name,
                     "pickup_access_km": pickup_access_km,
                     "pickup_access_mode": pickup_access_mode,
-                    "pickup_access_minutes": int(max(5, pickup_access_km / (4.8 if pickup_access_km < 1 else 13 if pickup_access_km <= 3 else 24) * 60)),
+                    "pickup_access_minutes": pickup_access_minutes,
                     "plazas_disponibles": int(seats),
                     "plazas_reservadas": int(reserved),
                     "solicitudes_pendientes": int(pending),
@@ -274,12 +321,19 @@ def _build_trips() -> pd.DataFrame:
                     "capacidad": int(capacity),
                     "precio": round(max(price, 1.35), 2),
                     "distancia_km": round(distance, 1),
+                    "co2_pasajero": round(co2_per_passenger, 1),
                     "co2_evitado": round(avoided, 1),
                     "parking": parking,
                     "moto_destino": moto,
                     "valoracion": rating,
                     "tipo_coche": vehicle,
-                    "matricula_demo": f"TRB-{1000 + idx}",
+                    "codigo_ruta": f"TRB-R-{idx:05d}",
+                    "codigo_reserva": f"TRB-B-{20260400 + idx}",
+                    "matricula_vehiculo": f"{2400 + idx:04d} {['LKM', 'MNP', 'RST', 'BCD'][idx % 4]}",
+                    "empresa_origen": ["Ford España", "Lear Corporation", "Faurecia", "DHL Supply Chain"][idx % 4],
+                    "estado_ruta": ["Abierta", "Preconfirmada", "Completa"][idx % 3],
+                    "validacion_empresa": "Verificada",
+                    "ultima_actualizacion": f"07:{(12 + idx) % 60:02d}",
                     "ruta_caliente": hot,
                     "accesible": accessible,
                     "acepta_paquetes": package,
@@ -399,13 +453,13 @@ def _build_locker_activity() -> pd.DataFrame:
 
 
 @st.cache_data
-def load_demo_data() -> DemoData:
-    return DemoData(
+def load_app_data() -> AppData:
+    return AppData(
         municipalities=MUNICIPALITIES,
         trips=_build_trips(),
         passengers=_build_passengers(),
         parkings=PARKINGS,
-        moto_hubs=MOTO_HUBS,
+        moto_hubs=_build_moto_hubs(),
         lockers=LOCKERS,
         daily=_build_daily(),
         demand=_build_demand(),

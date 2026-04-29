@@ -5,13 +5,13 @@ from datetime import datetime, time, timedelta
 import pandas as pd
 import streamlit as st
 
-from modules.data import DemoData
-from modules.logic import access_recommendation, calculate_matches, haversine_km, impact_metrics
+from modules.data import AppData
+from modules.logic import access_recommendation, calculate_matches, haversine_km, impact_metrics, minutes_between, route_segment_estimates
 from modules.maps import render_route_map
 from modules.ui import availability_card, badge, feature_card, journey_card, metric_card, page_title, trip_card
 
 
-def render_user_workspace(data: DemoData, persona: str) -> None:
+def render_user_workspace(data: AppData, persona: str) -> None:
     if persona == "Pasajero":
         section = st.radio(
             "Menú pasajero",
@@ -55,7 +55,7 @@ def render_user_workspace(data: DemoData, persona: str) -> None:
             render_route_map(data.trips, data.municipalities, data.parkings, data.moto_hubs, map_key="driver_route_map")
 
 
-def render_passenger_home(data: DemoData) -> None:
+def render_passenger_home(data: AppData) -> None:
     page_title("Tu movilidad diaria a Almussafes", "Una experiencia de trabajador: encontrar coche, llegar al punto de recogida y completar el último tramo.")
     metrics = impact_metrics(data.trips)
     with st.expander("Resumen de hoy", expanded=True):
@@ -86,21 +86,96 @@ def render_passenger_home(data: DemoData) -> None:
                 )
 
 
-def render_driver_home(data: DemoData) -> None:
+def _driver_request_matches(my_routes: pd.DataFrame, passengers: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for _, route in my_routes.iterrows():
+        for request_id, passenger in passengers.iterrows():
+            if passenger["turno"] != route["turno"]:
+                continue
+            origin_score = 42 if passenger["origen"] == route["origen"] else 18
+            zone_score = 26 if passenger["zona_destino"] == route["zona_destino"] else 12
+            time_gap = minutes_between(route["hora_llegada"], passenger["llegada_deseada"])
+            time_score = max(0, 24 - time_gap * 2)
+            seats_score = 8 if route["plazas_disponibles"] > 0 else 0
+            score = min(100, int(origin_score + zone_score + time_score + seats_score))
+            if score < 45:
+                continue
+            rows.append(
+                {
+                    "request_id": int(request_id),
+                    "route_id": int(route["id"]),
+                    "pasajero": passenger["pasajero"],
+                    "origen": passenger["origen"],
+                    "turno": passenger["turno"],
+                    "llegada_deseada": passenger["llegada_deseada"],
+                    "ruta_publicada": f"{route['origen']} -> {route['zona_destino']}",
+                    "plazas_disponibles": int(route["plazas_disponibles"]),
+                    "coincidencia": score,
+                    "estado": passenger["estado"],
+                }
+            )
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows).sort_values(["coincidencia", "plazas_disponibles"], ascending=False)
+
+
+def _requested_routes_for_driver(my_routes: pd.DataFrame, passengers: pd.DataFrame) -> pd.DataFrame:
+    normal_turns = set(my_routes["turno"])
+    normal_origins = set(my_routes["origen"])
+    filtered = passengers[
+        passengers["turno"].isin(normal_turns)
+        & (passengers["origen"].isin(normal_origins) | passengers["estado"].isin(["Match propuesto", "Pendiente"]))
+    ].copy()
+    if filtered.empty:
+        return filtered
+    filtered["ruta_solicitada"] = filtered["origen"] + " -> " + filtered["zona_destino"]
+    filtered["encaja_con_ruta_habitual"] = filtered["origen"].isin(normal_origins).map({True: "Origen habitual", False: "Turno habitual"})
+    return filtered[["pasajero", "ruta_solicitada", "turno", "llegada_deseada", "preferencia", "necesidad", "encaja_con_ruta_habitual", "estado"]]
+
+
+def render_driver_home(data: AppData) -> None:
     page_title("Panel del conductor", "Publica rutas recurrentes, gestiona plazas y accede a incentivos por ocupación.")
     my_routes = data.trips[data.trips["conductor"].isin(["Marta G.", "Laura P.", "Carlos R."])].head(5)
+    driver_matches = _driver_request_matches(my_routes, data.passengers)
+    requested_routes = _requested_routes_for_driver(my_routes, data.passengers)
     with st.expander("Resumen del conductor", expanded=True):
         cols = st.columns(2)
         with cols[0]:
             metric_card("Rutas activas", "5", "Esta semana")
         with cols[1]:
             metric_card("Ocupación media", "3,1", "Objetivo: 3+")
-    with st.expander("Mis rutas", expanded=True):
-        st.dataframe(
-            my_routes[["conductor", "origen", "turno", "hora_salida", "hora_llegada", "plazas_disponibles", "parking", "valoracion"]],
-            use_container_width=True,
-            hide_index=True,
-        )
+    with st.expander("Mis rutas y solicitudes compatibles", expanded=True):
+        st.markdown("#### Mayores coincidencias para aceptar")
+        accepted_requests = st.session_state.setdefault("driver_accepted_requests", [])
+        if driver_matches.empty:
+            st.info("No hay solicitudes compatibles con tus rutas publicadas ahora mismo.")
+        else:
+            for _, match in driver_matches.head(4).iterrows():
+                accepted = int(match["request_id"]) in accepted_requests
+                left, right = st.columns([3, 1])
+                with left:
+                    st.markdown(
+                        f"""
+                        <div class="card-flat">
+                            <div class="card-title">{match['pasajero']} - {match['coincidencia']}% de coincidencia</div>
+                            <p>{match['origen']} - llegada deseada {match['llegada_deseada']} - {match['turno']}</p>
+                            <p class="muted">Ruta publicada: <strong>{match['ruta_publicada']}</strong> - Plazas libres: <strong>{match['plazas_disponibles']}</strong> - Estado: {match['estado']}</p>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                with right:
+                    if accepted:
+                        st.success("Aceptada")
+                    elif st.button("Aceptar", key=f"driver_accept_{match['request_id']}_{match['route_id']}", type="primary"):
+                        accepted_requests.append(int(match["request_id"]))
+                        st.rerun()
+
+        st.markdown("#### Rutas solicitadas según tus rutas habituales")
+        if requested_routes.empty:
+            st.info("No hay rutas solicitadas que encajen con tus rutas habituales.")
+        else:
+            st.dataframe(requested_routes.head(8), use_container_width=True, hide_index=True)
     with st.expander("Ingresos e incentivos", expanded=False):
         cols = st.columns(2)
         with cols[0]:
@@ -109,7 +184,7 @@ def render_driver_home(data: DemoData) -> None:
             metric_card("Bonificaciones", "18 €", "Parking + paquetes")
 
 
-def render_search_trip(data: DemoData) -> None:
+def render_search_trip(data: AppData) -> None:
     page_title("Planificar viaje como pasajero", "El resultado prioriza compatibilidad, proximidad al pickup, turno laboral y experiencia multimodal.")
     with st.form("passenger_search"):
         col1, col2, col3, col4, col5 = st.columns(5)
@@ -135,7 +210,7 @@ def render_search_trip(data: DemoData) -> None:
         search = st.form_submit_button("Buscar viajes compatibles")
 
     if not search:
-        st.info("Completa el formulario y pulsa buscar para ver recomendaciones en modo demo.")
+        st.info("Completa el formulario y pulsa buscar para ver recomendaciones disponibles.")
         return
 
     trips = data.trips.copy()
@@ -173,14 +248,14 @@ def render_search_trip(data: DemoData) -> None:
     if visual_alert:
         st.markdown("<div class='success-card'><strong>Alerta visual:</strong> nuevo viaje compatible resaltado y listo para reserva.</div>", unsafe_allow_html=True)
     if transcription:
-        st.info("Transcripción activada: el chat conductor-pasajero se mostraría con texto y confirmación visual.")
+        st.info("Transcripción activada: el chat conductor-pasajero se mostrará con texto y confirmación visual.")
     if locker_need:
         st.info("Locker sugerido: Locker Almussafes Industrial, coordinado con llegada al parking de destino.")
-    st.caption(f"Recurrencia seleccionada: {recurrence}. En un producto real esto activaría reservas recurrentes y reglas de cancelación.")
+    st.caption(f"Recurrencia seleccionada: {recurrence}. Se aplicarán reservas recurrentes y reglas de cancelación asociadas.")
 
 
-def render_matching(data: DemoData) -> None:
-    page_title("Matching inteligente", "Simulación de puntuación basada en proximidad, horario, plazas, valoración, ocupación y preferencias.")
+def render_matching(data: AppData) -> None:
+    page_title("Matching inteligente", "Priorización basada en proximidad, horario, plazas, valoración, ocupación y preferencias.")
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         origin = st.selectbox("Origen", [x for x in data.municipalities if x != "Almussafes"], index=1, key="match_origin")
@@ -192,6 +267,57 @@ def render_matching(data: DemoData) -> None:
         preference = st.selectbox("Preferencia", ["Menor precio", "Menor desvío", "Mejor valoración", "Vehículo eléctrico/híbrido"], key="match_pref")
 
     matches = calculate_matches(data.trips, data.municipalities, origin, arrival.strftime("%H:%M"), passengers, preference).head(6)
+    selected_route_id = st.session_state.get("match_route_id")
+    match_ids = [int(route_id) for route_id in matches["id"].tolist()]
+    if selected_route_id is not None and int(selected_route_id) not in match_ids:
+        st.session_state.pop("match_route_id", None)
+        selected_route_id = None
+
+    if selected_route_id is not None:
+        route_id = int(selected_route_id)
+        selected = matches[matches["id"] == route_id]
+        if selected.empty:
+            st.session_state.pop("match_route_id", None)
+            st.rerun()
+
+        row = selected.iloc[0]
+        segments = route_segment_estimates(row, data.parkings, data.municipalities["Almussafes"])
+        reserved_ids = st.session_state.setdefault("match_reserved_route_ids", [])
+        is_reserved = route_id in reserved_ids
+        top_left, top_center, top_right = st.columns([1, 2, 1])
+        with top_left:
+            if st.button("Volver a ofertas", key="match_back_to_offers"):
+                st.session_state.pop("match_route_id", None)
+                st.rerun()
+        with top_center:
+            st.markdown(
+                f"""
+                <div class="card-flat">
+                    <div class="card-title">Trayecto con {row['conductor']}</div>
+                    <p class="muted">{row['origen']} a Almussafes - {segments['total_km']} km - {segments['total_minutes']} min - parking {row['parking']}</p>
+                    <p class="muted">Andando {segments['access_km'] if segments['access_transport'] == 'a pie' else 0} km · Moto {(segments['access_km'] if segments['access_transport'] != 'a pie' else 0) + (segments['last_mile_km'] if segments['last_mile_transport'] == 'Moto compartida' else 0):.1f} km · Coche {segments['car_total_km']} km</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with top_right:
+            if is_reserved:
+                st.success("Reserva confirmada")
+            elif st.button("Reservar trayecto", key=f"match_reserve_button_{route_id}", type="primary"):
+                reserved_ids.append(route_id)
+                st.rerun()
+
+        if is_reserved:
+            st.success(f"Ya has reservado el trayecto con {row['conductor']}.")
+
+        render_route_map(
+            selected,
+            data.municipalities,
+            data.parkings,
+            data.moto_hubs,
+            map_key=f"match_route_map_{route_id}",
+        )
+        return
     with st.expander("Criterios del algoritmo", expanded=True):
         st.markdown("Proximidad al punto de recogida, horario, plazas, valoración, ocupación, ruta caliente, parking, moto disponible y preferencia del usuario.")
     labels = ["Mejor match", "Segundo match", "Alternativa cercana"]
@@ -212,6 +338,9 @@ def render_matching(data: DemoData) -> None:
                 """,
                 unsafe_allow_html=True,
             )
+            if st.button("Ver trayecto en mapa", key=f"match_route_map_button_{row['id']}"):
+                st.session_state["match_route_id"] = int(row["id"])
+                st.rerun()
 
     with st.expander("Ver tabla comparativa", expanded=False):
         st.dataframe(
@@ -221,7 +350,7 @@ def render_matching(data: DemoData) -> None:
         )
 
 
-def render_user_map(data: DemoData) -> None:
+def render_user_map(data: AppData) -> None:
     page_title("Mapa de rutas", "Pulsa una línea para ver salida, plazas y cómo llegar al punto de recogida.")
     c1, c2 = st.columns(2)
     with c1:
@@ -236,7 +365,7 @@ def render_user_map(data: DemoData) -> None:
     render_route_map(trips, data.municipalities, data.parkings, data.moto_hubs, map_key=f"passenger_route_map_{origin}_{shift}_{len(trips)}")
 
 
-def render_user_services(data: DemoData) -> None:
+def render_user_services(data: AppData) -> None:
     option = st.radio("Servicio", ["Parking y motos", "Paquetería y lockers"], horizontal=True, key="services_menu")
     if option == "Parking y motos":
         render_multimodal(data)
@@ -244,8 +373,8 @@ def render_user_services(data: DemoData) -> None:
         render_packages(data)
 
 
-def render_publish_trip(data: DemoData) -> None:
-    page_title("Publicar viaje como conductor", "Formulario operativo para crear una ruta recurrente sin backend real.")
+def render_publish_trip(data: AppData) -> None:
+    page_title("Publicar viaje como conductor", "Formulario operativo para crear una ruta recurrente y publicarla en la red.")
     with st.form("publish_driver_trip"):
         c1, c2, c3 = st.columns(3)
         with c1:
@@ -272,8 +401,9 @@ def render_publish_trip(data: DemoData) -> None:
         dest_lat, dest_lon = data.municipalities["Almussafes"]
         distance = haversine_km(lat, lon, dest_lat, dest_lon) * 1.18
         arrival = datetime.combine(datetime.today(), departure) + timedelta(minutes=int(distance / 55 * 60 + 8))
-        impact = seats * 3.8 * (distance / 25)
-        st.success("Viaje publicado correctamente en modo demo.")
+        co2_per_passenger = 0.12 * distance
+        impact = co2_per_passenger * seats
+        st.success("Viaje publicado correctamente.")
         st.markdown(
             f"""
             <div class="card">
@@ -281,7 +411,7 @@ def render_publish_trip(data: DemoData) -> None:
                 <div class="card-title">{name} · {origin} → {zone}</div>
                 <p>Salida <strong>{departure.strftime('%H:%M')}</strong> · Llegada estimada <strong>{arrival.strftime('%H:%M')}</strong> · Turno <strong>{shift}</strong> · Vehículo <strong>{vehicle}</strong></p>
                 <p>Punto de recogida: <strong>{origin} · {pickup}</strong> · Plazas publicadas: <strong>{seats}</strong> · Parking: <strong>{parking}</strong></p>
-                <p>Impacto si se completa: <strong>{impact:.1f} kg de CO2 evitado</strong></p>
+                <p>Impacto si se completa: <strong>{impact:.1f} kg de CO2 evitado</strong> ({co2_per_passenger:.1f} kg x {seats} pasajeros)</p>
                 <p class="muted">Confirmación: {'automática' if auto_confirm else 'manual'} · Recurrencia: {recurrence} · Bonificación: {'20% de descuento de parking + prioridad en matching' if seats >= 3 and incentives else 'sin bonificación automática en esta configuración'}.</p>
             </div>
             """,
@@ -289,16 +419,16 @@ def render_publish_trip(data: DemoData) -> None:
         )
 
 
-def render_driver_seats(data: DemoData) -> None:
-    page_title("Mis plazas y reservas", "Vista simulada de solicitudes pendientes y ocupación del vehículo.")
+def render_driver_seats(data: AppData) -> None:
+    page_title("Mis plazas y reservas", "Solicitudes pendientes y ocupación actual del vehículo.")
     rows = data.passengers.head(7).copy()
     rows["Conductor sugerido"] = ["Marta G.", "Laura P.", "Carlos R.", "Amparo S.", "Noelia C.", "Javier M.", "Pau L."]
     st.dataframe(rows, use_container_width=True, hide_index=True)
     if st.button("Confirmar solicitudes seleccionadas"):
-        st.success("Solicitudes confirmadas en modo demo. Los pasajeros recibirían confirmación y punto de recogida.")
+        st.success("Solicitudes confirmadas. Los pasajeros recibirán confirmación y punto de recogida.")
 
 
-def render_multimodal(data: DemoData) -> None:
+def render_multimodal(data: AppData) -> None:
     page_title("Parking y motos compartidas", "Integración multimodal para parkings, bonificaciones y última milla.")
     with st.expander("Parkings disponibles", expanded=True):
         cols = st.columns(2)
@@ -315,12 +445,16 @@ def render_multimodal(data: DemoData) -> None:
 
     with st.expander("Motos compartidas", expanded=False):
         for hub, info in data.moto_hubs.items():
+            matricula = info.get("matricula", "pendiente")
+            parking_moto = info.get("parking", info.get("zona", hub))
+            plaza_parking = info.get("plaza_parking", "pendiente")
             left, right = st.columns([3, 1])
             with left:
                 st.markdown(
                     f"""
                     <div class="card-flat">
                         <div class="card-title">{hub}</div>
+                        <p>Moto asignada: <strong>{matricula}</strong> - Plaza <strong>{plaza_parking}</strong> en <strong>{parking_moto}</strong></p>
                         <p>{info['zona']} · <strong>{info['motos_disponibles']} disponibles</strong> / {info['motos_totales']}</p>
                         <p class="muted">Reservadas {info['reservadas']} · mantenimiento {info['mantenimiento']} · batería {info['bateria']}% · reposición {info['sla_reposicion']}</p>
                     </div>
@@ -329,7 +463,10 @@ def render_multimodal(data: DemoData) -> None:
                 )
             with right:
                 if st.button("Reservar", key=f"user_moto_{hub}"):
-                    st.success(f"Moto reservada en {hub}.")
+                    st.success(
+                        f"Moto reservada en {hub}. Matricula: {matricula}. "
+                        f"Parking: {parking_moto}. Plaza: {plaza_parking}."
+                    )
 
     with st.expander("Flujo recomendado", expanded=False):
         st.markdown(
@@ -345,8 +482,8 @@ def render_multimodal(data: DemoData) -> None:
         )
 
 
-def render_packages(data: DemoData) -> None:
-    page_title("Paquetería y lockers", "Piloto de logística colaborativa ligado a rutas recurrentes y puntos verificados.")
+def render_packages(data: AppData) -> None:
+    page_title("Paquetería y lockers", "Logística colaborativa ligada a rutas recurrentes y puntos verificados.")
     send, carry = st.tabs(["Enviar paquete", "Transportar paquete"])
     with send:
         with st.form("package_send"):
@@ -391,10 +528,10 @@ def render_packages(data: DemoData) -> None:
             )
     st.subheader("Disponibilidad de lockers")
     st.dataframe(data.locker_activity, use_container_width=True, hide_index=True)
-    st.warning("Funcionalidad piloto: requeriría condiciones específicas de responsabilidad, trazabilidad, verificación de identidad y límites de contenido transportable.")
+    st.warning("Servicio sujeto a condiciones de responsabilidad, trazabilidad, verificación de identidad y límites de contenido transportable.")
 
 
-def render_driver_packages(data: DemoData) -> None:
+def render_driver_packages(data: AppData) -> None:
     page_title("Paquetes asignables a mi ruta", "Compensación adicional por transportar paquetes entre lockers verificados.")
     rows = pd.DataFrame(
         {
@@ -408,8 +545,8 @@ def render_driver_packages(data: DemoData) -> None:
     st.dataframe(rows, use_container_width=True, hide_index=True)
 
 
-def render_driver_incentives(data: DemoData) -> None:
-    page_title("Bonificaciones del conductor", "Incentivos simulados por ocupación, vehículo eficiente, puntualidad y paquetes.")
+def render_driver_incentives(data: AppData) -> None:
+    page_title("Bonificaciones del conductor", "Incentivos por ocupación, vehículo eficiente, puntualidad y paquetes.")
     cols = st.columns(4)
     with cols[0]:
         metric_card("Parking 3+", "18 €", "Acumulado mensual")
@@ -422,7 +559,7 @@ def render_driver_incentives(data: DemoData) -> None:
     st.markdown("<div class='success-card'><strong>Siguiente incentivo:</strong> completa dos viajes con 3 ocupantes para desbloquear prioridad en rutas calientes.</div>", unsafe_allow_html=True)
 
 
-def render_accessibility(data: DemoData) -> None:
+def render_accessibility(data: AppData) -> None:
     page_title("Accesibilidad", "Preferencias de inclusión integradas en búsqueda, matching y comunicación.")
     c1, c2, c3, c4 = st.columns(4)
     with c1:
@@ -452,4 +589,4 @@ def render_accessibility(data: DemoData) -> None:
         df = data.trips[data.trips["accesible"]][["conductor", "origen", "hora_salida", "parking", "valoracion"]].head(10)
         st.dataframe(df, use_container_width=True, hide_index=True)
     if accessible_points:
-        st.info("Se mostrarían únicamente Parking Almussafes Norte, Área Industrial Sur y Disuasorio Silla.")
+        st.info("Se muestran únicamente Parking Almussafes Norte, Área Industrial Sur y Disuasorio Silla.")

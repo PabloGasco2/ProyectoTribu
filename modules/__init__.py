@@ -1,1 +1,1 @@
-"""Tribbu Almussafes MVP modules."""
+"""Tribbu Almussafes application modules."""
